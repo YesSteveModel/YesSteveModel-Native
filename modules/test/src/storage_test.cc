@@ -188,7 +188,7 @@ TEST_F(StorageTest, CreatesAndReopensDatabaseInUnicodeDirectory) {
     auto [database, opened] = PlayerData::Open(scope, running);
     ASSERT_EQ(opened.outcome, Outcome::kFound);
     ASSERT_NE(database, nullptr);
-    ASSERT_TRUE(Put(*database, "owner/model"_sv, "saved"_sv).result.committed);
+    ASSERT_TRUE(Put(*database, "owner/model"_sv, "saved"_sv).result.Committed());
     database.reset();
     ASSERT_TRUE(std::filesystem::is_regular_file(scope / "preferences-c2.sqlite"));
 
@@ -219,8 +219,10 @@ TEST_F(StorageTest, InitializationCancellationAndDiskFullRollbackAllState) {
     Bootstrap();
     FaultVfs faults;
     CancellationState cancelled;
+    int commits = 0;
+    const auto observe = [&](int) { ++commits; };
     faults.before_player_open = [&] { cancelled.Request(); };
-    auto [owner, result] = PlayerData::Open(root, cancelled);
+    auto [owner, result] = PlayerData::Open(root, cancelled, observe);
     EXPECT_TRUE(cancelled.IsRequested());
     EXPECT_EQ(owner, nullptr);
     EXPECT_EQ(result.failure, Failure::kCancelled);
@@ -235,7 +237,7 @@ TEST_F(StorageTest, InitializationCancellationAndDiskFullRollbackAllState) {
     EXPECT_EQ(rejection.failure, Failure::kIncompatible);
     std::filesystem::remove(root / "preferences-c2.sqlite");
     faults.disk_full = true;
-    auto [full, failure] = PlayerData::Open(root, running);
+    auto [full, failure] = PlayerData::Open(root, running, observe);
     EXPECT_EQ(full, nullptr);
     EXPECT_EQ(failure.failure, Failure::kAccessIo);
     faults.disk_full = false;
@@ -243,6 +245,34 @@ TEST_F(StorageTest, InitializationCancellationAndDiskFullRollbackAllState) {
     EXPECT_EQ(target.Value("SELECT count(*) FROM sqlite_schema"_sv), "0");
     EXPECT_EQ(target.Value("PRAGMA application_id"_sv), "0");
     EXPECT_EQ(target.Value("PRAGMA user_version"_sv), "0");
+    EXPECT_EQ(commits, 0);
+}
+
+TEST_F(StorageTest, SchemaCommitSurvivesOpeningFailureAfterCommit) {
+    std::optional<PeerDatabase> peer;
+    int commits = 0;
+    const auto observe = [&](int role) {
+        EXPECT_EQ(role, 1);
+        ++commits;
+        peer.emplace(root / "preferences-c2.sqlite");
+        peer->Exec("BEGIN"_sv);
+        EXPECT_EQ(peer->Value("PRAGMA journal_mode"_sv), "delete");
+        EXPECT_EQ(peer->Value("SELECT compatibility_epoch FROM storage_meta WHERE id=1"_sv), "2");
+        // Keep a real reader on the committed schema while the opener tries to switch to WAL.
+        EXPECT_EQ(peer->Value("SELECT count(*) FROM preferences"_sv), "0");
+    };
+    auto [failed, failure] = PlayerData::Open(root, running, observe);
+    EXPECT_EQ(failed, nullptr);
+    EXPECT_EQ(failure.outcome, Outcome::kFailed);
+    ASSERT_EQ(commits, 1);
+    ASSERT_TRUE(peer.has_value());
+    EXPECT_EQ(peer->Value("PRAGMA user_version"_sv), "1");
+    peer.reset();
+
+    auto [reopened, result] = PlayerData::Open(root, running, observe);
+    EXPECT_NE(reopened, nullptr);
+    EXPECT_EQ(result.outcome, Outcome::kFound);
+    EXPECT_EQ(commits, 1);
 }
 
 TEST_F(StorageTest, EpochRoleMetadataRevisionAndKnownLayoutAreValidatedBeforePublishingOwner) {
@@ -266,19 +296,19 @@ TEST_F(StorageTest, EpochRoleMetadataRevisionAndKnownLayoutAreValidatedBeforePub
 TEST_F(StorageTest, OlderOpenConnectionSurvivesCompatiblePeerRevisionAndPreservesUnknownColumns) {
     auto [owner, opened] = PlayerData::Open(root, running);
     ASSERT_NE(owner, nullptr);
-    ASSERT_TRUE(Put(*owner, "owner/model"_sv, "before"_sv).result.committed);
+    ASSERT_TRUE(Put(*owner, "owner/model"_sv, "before"_sv).result.Committed());
     ASSERT_EQ(Read(*owner, "owner/model"_sv).values.size(), 1);
     PeerDatabase future(root / "preferences-c2.sqlite");
     future.Exec("BEGIN IMMEDIATE;ALTER TABLE preferences ADD COLUMN future TEXT NOT NULL DEFAULT 'new';"
         "CREATE TABLE extension(key TEXT PRIMARY KEY,value BLOB NOT NULL) STRICT;"
         "INSERT INTO extension(key,value) VALUES('independent',X'010203');"
         "UPDATE preferences SET future='preserve';PRAGMA user_version=7;COMMIT;"_sv);
-    ASSERT_TRUE(Put(*owner, "owner/model"_sv, "after"_sv).result.committed);
-    ASSERT_TRUE(Put(*owner, "owner/other"_sv, "new"_sv).result.committed);
+    ASSERT_TRUE(Put(*owner, "owner/model"_sv, "after"_sv).result.Committed());
+    ASSERT_TRUE(Put(*owner, "owner/other"_sv, "new"_sv).result.Committed());
     EXPECT_EQ(Read(*owner, "owner/model"_sv).values[0].value, "after");
     auto [reopened, result] = PlayerData::Open(root, running);
     ASSERT_NE(reopened, nullptr);
-    ASSERT_TRUE(reopened->InsertIfAbsentAndRead(kPlayer, FactKind::kRoaming, "owner/model"_sv, "refused"_sv, 0, running).result.committed);
+    ASSERT_TRUE(reopened->InsertIfAbsentAndRead(kPlayer, FactKind::kRoaming, "owner/model"_sv, "refused"_sv, 0, running).result.Committed());
     EXPECT_EQ(Read(*reopened, "owner/model"_sv).values[0].value, "after");
     EXPECT_EQ(future.Value("SELECT future FROM preferences WHERE identity='owner/model'"_sv), "preserve");
     EXPECT_EQ(future.Value("SELECT future FROM preferences WHERE identity='owner/other'"_sv), "new");
@@ -288,12 +318,17 @@ TEST_F(StorageTest, OlderOpenConnectionSurvivesCompatiblePeerRevisionAndPreserve
 
 TEST_F(StorageTest, ConcurrentCreatorsRecheckCommittedWinnerAndNeverOverwriteItsFacts) {
     std::latch start(1);
+    std::atomic<int> commits = 0;
+    const auto observe = [&](int role) {
+        EXPECT_EQ(role, 1);
+        ++commits;
+    };
     const auto open = [&](std::string_view value) {
         start.wait();
-        auto [owner, result] = PlayerData::Open(root, running);
+        auto [owner, result] = PlayerData::Open(root, running, observe);
         if (owner) {
             const auto write = owner->InsertIfAbsentAndRead(kPlayer, FactKind::kRoaming, "winner"_sv, value, 9, running);
-            EXPECT_TRUE(write.result.committed);
+            EXPECT_TRUE(write.result.Committed());
         } else {
             EXPECT_TRUE(result.failure == Failure::kResourceBusy || result.failure == Failure::kIncompatible);
         }
@@ -301,8 +336,9 @@ TEST_F(StorageTest, ConcurrentCreatorsRecheckCommittedWinnerAndNeverOverwriteIts
     auto first = std::async(std::launch::async, [&] { open("first"_sv); });
     auto second = std::async(std::launch::async, [&] { open("second"_sv); });
     start.count_down(); first.get(); second.get();
-    auto [owner, result] = PlayerData::Open(root, running);
+    auto [owner, result] = PlayerData::Open(root, running, observe);
     ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(commits, 1);
     const auto winner = Read(*owner, "winner"_sv);
     ASSERT_EQ(winner.values.size(), 1);
     EXPECT_TRUE(winner.values[0].value == "first" || winner.values[0].value == "second");
@@ -326,7 +362,7 @@ TEST_F(StorageTest, CreationQualificationDoesNotInitializeAnExistingZeroFileDuri
     resume.count_down();
     auto [owner, opened] = creator.get();
     ASSERT_NE(owner, nullptr);
-    EXPECT_TRUE(Put(*owner, "winner"_sv, "original"_sv).result.committed);
+    EXPECT_TRUE(Put(*owner, "winner"_sv, "original"_sv).result.Committed());
 }
 
 TEST_F(StorageTest, PrivateAllocatorAndAtomicFirstFill) {
@@ -381,7 +417,7 @@ TEST_F(StorageTest, ExistingEmptyForeignAndWrongRoleArePreserved) {
     std::filesystem::remove(file);
     auto [database, opened] = PlayerData::Open(root, running);
     ASSERT_NE(database, nullptr);
-    ASSERT_TRUE(Put(*database, "owner/model"_sv, "complete"_sv).result.committed);
+    ASSERT_TRUE(Put(*database, "owner/model"_sv, "complete"_sv).result.Committed());
     database.reset();
     std::filesystem::copy_file(file, root / "catalog.sqlite");
     auto [wrong, mismatch] = CacheCatalog::Open(root, running);
@@ -399,7 +435,7 @@ TEST_F(StorageTest, CancellationNeverMeansMissingAndConnectionRemainsUsable) {
     cancelled.Request();
     const auto result = database->PutPreference(kPlayer, FactKind::kRoaming, "owner/model"_sv, "value"_sv, 1, cancelled);
     EXPECT_EQ(result.result.outcome, Outcome::kCancelled);
-    EXPECT_FALSE(result.result.committed);
+    EXPECT_FALSE(result.result.Committed());
     EXPECT_EQ(Read(*database, "owner/model"_sv).result.outcome, Outcome::kMissing);
     EXPECT_EQ(Put(*database, "owner/model"_sv, "value"_sv).result.outcome, Outcome::kCommitted);
 }
@@ -450,12 +486,14 @@ TEST_F(StorageTest, DiskFullRollsBackTheWholeValueAndDoesNotBecomeMissing) {
     FaultVfs faults;
     auto [database, opened] = PlayerData::Open(root, running);
     ASSERT_NE(database, nullptr);
-    ASSERT_TRUE(Put(*database, "owner/model"_sv, "old-complete"_sv).result.committed);
+    ASSERT_TRUE(Put(*database, "owner/model"_sv, "old-complete"_sv).result.Committed());
     faults.disk_full = true;
     const auto failed = Put(*database, "owner/model"_sv, "new-complete"_sv);
     EXPECT_EQ(failed.result.failure, Failure::kAccessIo);
-    EXPECT_FALSE(failed.result.committed);
+    EXPECT_EQ(failed.result.transaction, TransactionPhase::kUnknown);
     faults.disk_full = false;
+    PeerDatabase peer(root / "preferences-c2.sqlite");
+    EXPECT_EQ(peer.Value("SELECT value FROM preferences WHERE identity='owner/model'"_sv), "old-complete");
     const auto old = Read(*database, "owner/model"_sv);
     ASSERT_EQ(old.result.outcome, Outcome::kFound);
     ASSERT_EQ(old.values.size(), 1);
@@ -463,7 +501,7 @@ TEST_F(StorageTest, DiskFullRollsBackTheWholeValueAndDoesNotBecomeMissing) {
     faults.read_only = true;
     const auto read_only = Put(*database, "owner/model"_sv, "refused"_sv);
     EXPECT_EQ(read_only.result.failure, Failure::kAccessIo);
-    EXPECT_FALSE(read_only.result.committed);
+    EXPECT_FALSE(read_only.result.Committed());
     faults.read_only = false;
     EXPECT_EQ(Read(*database, "owner/model"_sv).values[0].value, "old-complete");
 }
@@ -473,7 +511,7 @@ TEST_F(StorageTest, PlayerFailuresFollowStorageDebugLogConfigurationWithoutWarni
     FaultVfs faults;
     auto [database, opened] = PlayerData::Open(root, running);
     ASSERT_NE(database, nullptr);
-    ASSERT_TRUE(Put(*database, "owner/model"_sv, "old-complete"_sv).result.committed);
+    ASSERT_TRUE(Put(*database, "owner/model"_sv, "old-complete"_sv).result.Committed());
     faults.disk_full = true;
     auto restore_logging = ScopeGuard([] {
         static_cast<void>(ConfigureLogLevel(static_cast<int>(LogLevel::kDebug)));
@@ -510,12 +548,12 @@ TEST_F(StorageTest, RealLockCancellationAndBudgetDoNotPoisonReuse) {
     auto [database, opened] = PlayerData::Open(root, running);
     ASSERT_NE(database, nullptr);
     const auto first = Put(*database, "key-a"_sv, "a-complete"_sv);
-    ASSERT_TRUE(first.result.committed);
+    ASSERT_TRUE(first.result.Committed());
     const auto missing = Read(*database, "key-b"_sv);
     EXPECT_EQ(missing.result.outcome, Outcome::kMissing);
     EXPECT_TRUE(missing.values.empty());
     const auto third = Put(*database, "key-c"_sv, "c-complete"_sv);
-    ASSERT_TRUE(third.result.committed);
+    ASSERT_TRUE(third.result.Committed());
     sqlite3* peer = nullptr;
     const auto file = (root / "preferences-c2.sqlite").string();
     ASSERT_EQ(sqlite3_open(file.c_str(), &peer), SQLITE_OK);
@@ -532,7 +570,7 @@ TEST_F(StorageTest, RealLockCancellationAndBudgetDoNotPoisonReuse) {
     EXPECT_TRUE(stop.IsRequested());
     EXPECT_EQ(cancelled.result.outcome, Outcome::kCancelled);
     EXPECT_EQ(cancelled.result.failure, Failure::kCancelled);
-    EXPECT_FALSE(cancelled.result.committed);
+    EXPECT_FALSE(cancelled.result.Committed());
     EXPECT_TRUE(cancelled.values.empty());
     const auto wait_started = std::chrono::steady_clock::now();
     auto timed = std::async(std::launch::async, [&] { return Put(*database, "key-a"_sv, "timed"_sv); });
@@ -586,13 +624,13 @@ TEST_F(StorageTest, CancellationDuringCommitIoPreservesTheRealCommit) {
     CancellationState race;
     auto [database, opened] = PlayerData::Open(root, running);
     ASSERT_NE(database, nullptr);
-    ASSERT_TRUE(Put(*database, "key-a"_sv, "old"_sv).result.committed);
+    ASSERT_TRUE(Put(*database, "key-a"_sv, "old"_sv).result.Committed());
     faults.request_on_write = &race;
     const auto committed = database->PutPreference(kPlayer, FactKind::kRoaming, "key-a"_sv, "new"_sv, 2, race);
     faults.request_on_write = nullptr;
     EXPECT_TRUE(race.IsRequested());
     EXPECT_EQ(committed.result.outcome, Outcome::kCommitted);
-    EXPECT_TRUE(committed.result.committed);
+    EXPECT_TRUE(committed.result.Committed());
     sqlite3* peer = nullptr;
     const auto file = (root / "preferences-c2.sqlite").string();
     ASSERT_EQ(sqlite3_open(file.c_str(), &peer), SQLITE_OK);
@@ -610,7 +648,7 @@ TEST_F(StorageTest, CancellationDuringCommitIoPreservesTheRealCommit) {
 TEST_F(StorageTest, FailedPrivateLocationCannotResumeAgainstAReplacement) {
     auto [database, opened] = PlayerData::Open(root, running);
     ASSERT_NE(database, nullptr);
-    ASSERT_TRUE(Put(*database, "owner/model"_sv, "original"_sv).result.committed);
+    ASSERT_TRUE(Put(*database, "owner/model"_sv, "original"_sv).result.Committed());
     auto moved = root;
     moved += "-moved";
     std::filesystem::rename(root, moved);
@@ -735,7 +773,7 @@ TEST_F(StorageTest, FileAllocatorPreservesAllBitsAndRejectsExhaustion) {
     EXPECT_EQ(owner->Allocate(running).values.front(), 0xffffffffffffffffULL);
     auto exhausted = owner->Allocate(running);
     EXPECT_EQ(exhausted.result.failure, Failure::kCapacity);
-    EXPECT_FALSE(exhausted.result.committed);
+    EXPECT_FALSE(exhausted.result.Committed());
     owner.reset();
     auto [reopened, result] = FileIdAllocator::Open(root, running);
     ASSERT_NE(reopened, nullptr);
@@ -748,7 +786,7 @@ TEST_F(StorageTest, FileAllocatorConcurrentConnectionsAndFailureNeverReuseCommit
     ASSERT_NE(owner, nullptr);
     PeerDatabase observer(root / "ids.sqlite");
     observer.Exec("CREATE TRIGGER refuse_ids BEFORE UPDATE ON allocator BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
-    EXPECT_FALSE(owner->Allocate(running).result.committed);
+    EXPECT_FALSE(owner->Allocate(running).result.Committed());
     EXPECT_EQ(observer.Value("SELECT next_id FROM allocator"_sv), "1");
     observer.Exec("DROP TRIGGER refuse_ids"_sv);
     std::vector<std::unique_ptr<FileIdAllocator>> connections;
@@ -763,7 +801,7 @@ TEST_F(StorageTest, FileAllocatorConcurrentConnectionsAndFailureNeverReuseCommit
             std::vector<std::uint64_t> ids;
             for (int i = 0; i < 32; ++i) {
                 auto allocated = borrowed->Allocate(running);
-                EXPECT_TRUE(allocated.result.committed);
+                EXPECT_TRUE(allocated.result.Committed());
                 if (!allocated.values.empty()) ids.push_back(allocated.values.front());
             }
             return ids;
@@ -780,29 +818,34 @@ TEST_F(StorageTest, FileAllocatorConcurrentConnectionsAndFailureNeverReuseCommit
 TEST_F(StorageTest, FlatCatalogKeepsSourcesAndObjectsSeparateWithConditionalRevoke) {
     auto [catalog, opened] = CacheCatalog::Open(root, running);
     ASSERT_NE(catalog, nullptr);
+    PeerDatabase peer(root / "catalog.sqlite");
     auto old = FlatSource(0x8000000000000000ULL);
-    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, old, running).committed);
+    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, old, running).Committed());
+    EXPECT_EQ(peer.Value("SELECT count(*) FROM objects WHERE reusable=1"_sv), "1");
     auto current = FlatSource(2, kTokenB);
-    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, current, running).committed);
+    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, current, running).Committed());
+    EXPECT_EQ(peer.Value("SELECT file_id FROM sources WHERE source='model.zip'"_sv), "2");
     auto stale = old.converted->location;
-    EXPECT_TRUE(catalog->RevokeConverted(stale, running).committed);
+    EXPECT_TRUE(catalog->RevokeConverted(stale, running).Committed());
+    EXPECT_EQ(peer.Value("SELECT reusable FROM objects WHERE file_id=-9223372036854775808"_sv), "0");
     auto source = catalog->LookupSource("scope-a"_sv, "model.zip"_sv, running);
     ASSERT_TRUE(source.values.front().converted.has_value());
     EXPECT_EQ(source.values.front().converted->location.file_id, 2);
     EXPECT_EQ(catalog->References("cid"_sv, running).values.front().state, ReferenceState::kReferenced);
     EXPECT_EQ(catalog->PageConverted(std::nullopt, running).values.size(), 2);
     EXPECT_EQ(catalog->PageConverted(2, running).values.front().location.file_id, old.converted->location.file_id);
-    EXPECT_TRUE(catalog->ForgetConverted(stale, running).committed);
+    EXPECT_TRUE(catalog->ForgetConverted(stale, running).Committed());
+    EXPECT_EQ(peer.Value("SELECT count(*) FROM objects WHERE file_id=-9223372036854775808"_sv), "0");
     EXPECT_EQ(catalog->ForgetConverted(current.converted->location, running).outcome, Outcome::kRejected);
-    EXPECT_TRUE(catalog->RevokeConverted(current.converted->location, running).committed);
+    EXPECT_TRUE(catalog->RevokeConverted(current.converted->location, running).Committed());
     source = catalog->LookupSource("scope-a"_sv, "model.zip"_sv, running);
     EXPECT_FALSE(source.values.front().converted.has_value());
     EXPECT_EQ(source.values.front().container, "cid");
     EXPECT_EQ(catalog->References("cid"_sv, running).values.front().state, ReferenceState::kReferenced);
     EXPECT_EQ(catalog->PublishSource("scope-a"_sv, current, running).outcome, Outcome::kRejected);
-    EXPECT_TRUE(catalog->ForgetConverted(current.converted->location, running).committed);
+    EXPECT_TRUE(catalog->ForgetConverted(current.converted->location, running).Committed());
     auto reused = FlatSource(2, kTokenA);
-    EXPECT_TRUE(catalog->PublishSource("scope-a"_sv, reused, running).committed);
+    EXPECT_TRUE(catalog->PublishSource("scope-a"_sv, reused, running).Committed());
     EXPECT_EQ(catalog->RevokeConverted(current.converted->location, running).outcome, Outcome::kRejected);
     EXPECT_EQ(catalog->LookupSource("scope-a"_sv, "model.zip"_sv, running).values.front().converted->location.instance, kTokenA.c_str());
 }
@@ -811,7 +854,7 @@ TEST_F(StorageTest, CatalogInitializesSourceLocationIndexAndOpensUnderWriteConte
     auto [catalog, opened] = CacheCatalog::Open(root, running);
     ASSERT_NE(catalog, nullptr);
     const auto source = FlatSource(7);
-    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, source, running).committed);
+    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, source, running).Committed());
     catalog.reset();
 
     PeerDatabase observer(root / "catalog.sqlite");
@@ -843,8 +886,8 @@ TEST_F(StorageTest, ObjectPagesPreserveUnsignedOrderAcrossTheSignBit) {
     for (auto id : ids) {
         const std::string scope = id == sign_bit ? "scope-b" : "scope-a";
         auto source = FlatSource(id, kTokenA, std::to_string(id), scope);
-        ASSERT_TRUE(catalog->PublishSource(scope, source, running).committed);
-        ASSERT_TRUE(bake->Publish(Baked(id), running).committed);
+        ASSERT_TRUE(catalog->PublishSource(scope, source, running).Committed());
+        ASSERT_TRUE(bake->Publish(Baked(id), running).Committed());
     }
 
     const auto converted = catalog->PageConverted(std::nullopt, running);
@@ -879,18 +922,18 @@ TEST_F(StorageTest, FlatWritersPreserveCompatibleFutureColumns) {
     ASSERT_NE(catalog, nullptr); ASSERT_NE(remote, nullptr); ASSERT_NE(bake, nullptr);
     const CacheFile file{{7, std::string(kTokenA)}, "metadata"};
     auto write = [&] {
-        EXPECT_TRUE(catalog->PublishSource("scope-a"_sv, FlatSource(8), running).committed);
-        EXPECT_TRUE(catalog->PublishExact(ArtifactKind::kPreview, "preview"_sv, file, running).committed);
-        EXPECT_TRUE(catalog->PublishDirectory("directory"_sv, "proof"_sv, running).committed);
-        EXPECT_TRUE(catalog->SetScopeComplete("scope-a"_sv, true, running).committed);
-        EXPECT_TRUE(catalog->SetReferencesComplete(true, running).committed);
-        EXPECT_TRUE(catalog->ResetMaintenance(false, running).committed);
-        EXPECT_TRUE(remote->PublishMetadata("metadata"_sv, file, "model"_sv, "cid"_sv, running).committed);
-        EXPECT_TRUE(remote->MaxUsage("cid"_sv, 30, running).committed);
-        EXPECT_TRUE(remote->SetReferencesComplete(true, running).committed);
+        EXPECT_TRUE(catalog->PublishSource("scope-a"_sv, FlatSource(8), running).Committed());
+        EXPECT_TRUE(catalog->PublishExact(ArtifactKind::kPreview, "preview"_sv, file, running).Committed());
+        EXPECT_TRUE(catalog->PublishDirectory("directory"_sv, "proof"_sv, running).Committed());
+        EXPECT_TRUE(catalog->SetScopeComplete("scope-a"_sv, true, running).Committed());
+        EXPECT_TRUE(catalog->SetReferencesComplete(true, running).Committed());
+        EXPECT_TRUE(catalog->ResetMaintenance(false, running).Committed());
+        EXPECT_TRUE(remote->PublishMetadata("metadata"_sv, file, "model"_sv, "cid"_sv, running).Committed());
+        EXPECT_TRUE(remote->MaxUsage("cid"_sv, 30, running).Committed());
+        EXPECT_TRUE(remote->SetReferencesComplete(true, running).Committed());
     };
     write();
-    ASSERT_TRUE(bake->Publish(Baked(9), running).committed);
+    ASSERT_TRUE(bake->Publish(Baked(9), running).Committed());
     constexpr std::array catalog_tables{"objects"_sv, "sources"_sv, "exact"_sv, "directories"_sv, "scopes"_sv, "maintenance"_sv, "coverage"_sv};
     constexpr std::array remote_tables{"exact"_sv, "content_refs"_sv, "usage"_sv, "coverage"_sv};
     constexpr std::array bake_tables{"objects"_sv};
@@ -904,7 +947,7 @@ TEST_F(StorageTest, FlatWritersPreserveCompatibleFutureColumns) {
     };
     extend(catalog_peer, catalog_tables); extend(remote_peer, remote_tables); extend(bake_peer, bake_tables);
     write();
-    ASSERT_TRUE(bake->Publish(Baked(10, kTokenB), running).committed);
+    ASSERT_TRUE(bake->Publish(Baked(10, kTokenB), running).Committed());
     auto preserved = [](PeerDatabase& database, auto tables) {
         for (auto table : tables)
             EXPECT_EQ(database.Value(std::format("SELECT count(*) FROM {} WHERE future!='preserved'", table)), "0");
@@ -922,7 +965,7 @@ TEST_F(StorageTest, DirectoryProofIsMetadataOnlyAndSurvivesCompatibleFutureColum
     auto [catalog, opened] = CacheCatalog::Open(root, running);
     ASSERT_NE(catalog, nullptr);
     constexpr CStringView proof = "directory-proof"_sv;
-    ASSERT_TRUE(catalog->PublishDirectory("direct/cid"_sv, proof, running).committed);
+    ASSERT_TRUE(catalog->PublishDirectory("direct/cid"_sv, proof, running).Committed());
     PeerDatabase observer(root / "catalog.sqlite");
     EXPECT_EQ(observer.Value("SELECT count(*) FROM objects"_sv), "0");
     EXPECT_EQ(observer.Value("SELECT count(*) FROM exact"_sv), "0");
@@ -931,7 +974,7 @@ TEST_F(StorageTest, DirectoryProofIsMetadataOnlyAndSurvivesCompatibleFutureColum
     catalog.reset();
     auto [reopened, result] = CacheCatalog::Open(root, running);
     ASSERT_NE(reopened, nullptr);
-    ASSERT_TRUE(reopened->PublishDirectory("direct/cid"_sv, "replacement"_sv, running).committed);
+    ASSERT_TRUE(reopened->PublishDirectory("direct/cid"_sv, "replacement"_sv, running).Committed());
     EXPECT_EQ(reopened->LookupDirectory("direct/cid"_sv, running).values.front(), "replacement");
     EXPECT_EQ(observer.Value("SELECT future FROM directories"_sv), "preserved");
 }
@@ -941,29 +984,29 @@ TEST_F(StorageTest, FlatCatalogPublicationRollsBackOwnershipAndPreservesOtherSco
     ASSERT_NE(catalog, nullptr);
     PeerDatabase observer(root / "catalog.sqlite");
     EXPECT_EQ(catalog->References("cid"_sv, running).values.front().state, ReferenceState::kUnknown);
-    ASSERT_TRUE(catalog->SetReferencesComplete(true, running).committed);
+    ASSERT_TRUE(catalog->SetReferencesComplete(true, running).Committed());
     observer.Exec("CREATE TRIGGER refuse_source BEFORE INSERT ON sources BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
-    EXPECT_FALSE(catalog->PublishSource("scope-a"_sv, FlatSource(7), running).committed);
+    EXPECT_FALSE(catalog->PublishSource("scope-a"_sv, FlatSource(7), running).Committed());
     EXPECT_EQ(observer.Value("SELECT count(*) FROM objects"_sv), "0");
     EXPECT_EQ(observer.Value("SELECT count(*) FROM scopes"_sv), "0");
     observer.Exec("DROP TRIGGER refuse_source"_sv);
     auto direct = FlatSource(0); direct.converted.reset();
-    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, direct, running).committed);
-    ASSERT_TRUE(catalog->SetScopeComplete("scope-a"_sv, true, running).committed);
-    ASSERT_TRUE(catalog->SetScopeComplete("scope-unobserved"_sv, false, running).committed);
+    ASSERT_TRUE(catalog->PublishSource("scope-a"_sv, direct, running).Committed());
+    ASSERT_TRUE(catalog->SetScopeComplete("scope-a"_sv, true, running).Committed());
+    ASSERT_TRUE(catalog->SetScopeComplete("scope-unobserved"_sv, false, running).Committed());
     auto refs = catalog->References("other"_sv, running).values.front();
     EXPECT_EQ(refs.state, ReferenceState::kUnknown); EXPECT_EQ(refs.domains, 3); EXPECT_EQ(refs.incomplete_domains, 1);
-    ASSERT_TRUE(catalog->SetScopeComplete("scope-unobserved"_sv, true, running).committed);
+    ASSERT_TRUE(catalog->SetScopeComplete("scope-unobserved"_sv, true, running).Committed());
     EXPECT_EQ(catalog->References("other"_sv, running).values.front().state, ReferenceState::kUnreferenced);
     auto other = FlatSource(9, kTokenB, "builtin", "scope-b");
-    ASSERT_TRUE(catalog->PublishSource("scope-b"_sv, other, running).committed);
+    ASSERT_TRUE(catalog->PublishSource("scope-b"_sv, other, running).Committed());
     const std::array obsolete{std::string("model.zip")};
-    ASSERT_TRUE(catalog->FinishScan("scope-a"_sv, obsolete, running).committed);
+    ASSERT_TRUE(catalog->FinishScan("scope-a"_sv, obsolete, running).Committed());
     EXPECT_EQ(catalog->References("cid"_sv, running).values.front().state, ReferenceState::kReferenced);
     EXPECT_EQ(catalog->PageConverted(std::nullopt, running).values.size(), 1);
-    ASSERT_TRUE(catalog->FinishScan("scope-b"_sv, std::array{std::string("builtin")}, running).committed);
+    ASSERT_TRUE(catalog->FinishScan("scope-b"_sv, std::array{std::string("builtin")}, running).Committed());
     EXPECT_EQ(catalog->References("cid"_sv, running).values.front().state, ReferenceState::kUnknown);
-    ASSERT_TRUE(catalog->SetScopeComplete("scope-b"_sv, true, running).committed);
+    ASSERT_TRUE(catalog->SetScopeComplete("scope-b"_sv, true, running).Committed());
     EXPECT_EQ(catalog->References("cid"_sv, running).values.front().state, ReferenceState::kUnreferenced);
     EXPECT_EQ(catalog->PageConverted(std::nullopt, running).values.size(), 1);
     EXPECT_EQ(observer.Value("SELECT count(*) FROM pragma_table_info('objects') WHERE name='path'"_sv), "0");
@@ -979,7 +1022,7 @@ TEST_F(StorageTest, InvalidCatalogRootCoverageDoesNotHideAnIncompleteScope) {
     auto [catalog, opened] = CacheCatalog::Open(root, running);
     ASSERT_NE(catalog, nullptr);
     const std::array source{SourceReference{"direct"_sv, "model"_sv, "present"_sv}};
-    ASSERT_TRUE(catalog->PublishSourceReferences("unobserved"_sv, source, running).committed);
+    ASSERT_TRUE(catalog->PublishSourceReferences("unobserved"_sv, source, running).Committed());
     const std::array cids{std::string("present"), std::string("absent")};
     PeerDatabase observer(root / "catalog.sqlite");
     observer.Exec("PRAGMA ignore_check_constraints=ON"_sv);
@@ -989,7 +1032,7 @@ TEST_F(StorageTest, InvalidCatalogRootCoverageDoesNotHideAnIncompleteScope) {
     EXPECT_EQ(corrupt.result.failure, Failure::kContent);
     EXPECT_TRUE(corrupt.values.empty());
 
-    ASSERT_TRUE(catalog->SetReferencesComplete(true, running).committed);
+    ASSERT_TRUE(catalog->SetReferencesComplete(true, running).Committed());
     const auto recovered = catalog->ReferencesMany(cids, running);
     ASSERT_EQ(recovered.values.size(), 2);
     EXPECT_EQ(recovered.values[0].state, ReferenceState::kReferenced);
@@ -1002,9 +1045,9 @@ TEST_F(StorageTest, SourceReferenceBatchesSkipUnchangedRowsAndRollBackOnFailure)
     auto [catalog, opened] = CacheCatalog::Open(root, running);
     ASSERT_NE(catalog, nullptr);
     const auto converted = FlatSource(7, kTokenA, "model.zip", "scope");
-    ASSERT_TRUE(catalog->PublishSource("scope"_sv, converted, running).committed);
+    ASSERT_TRUE(catalog->PublishSource("scope"_sv, converted, running).Committed());
     const std::array first{SourceReference{converted.source, converted.model, converted.container}};
-    ASSERT_TRUE(catalog->PublishSourceReferences("scope"_sv, first, running).committed);
+    ASSERT_TRUE(catalog->PublishSourceReferences("scope"_sv, first, running).Committed());
     const auto direct = catalog->LookupSource("scope"_sv, converted.source, running);
     ASSERT_EQ(direct.values.size(), 1);
     EXPECT_FALSE(direct.values.front().converted);
@@ -1014,12 +1057,12 @@ TEST_F(StorageTest, SourceReferenceBatchesSkipUnchangedRowsAndRollBackOnFailure)
 
     PeerDatabase observer(root / "catalog.sqlite");
     observer.Exec("CREATE TRIGGER refuse_update BEFORE UPDATE ON sources BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
-    EXPECT_TRUE(catalog->PublishSourceReferences("scope"_sv, first, running).committed);
+    EXPECT_TRUE(catalog->PublishSourceReferences("scope"_sv, first, running).Committed());
     observer.Exec("CREATE TRIGGER refuse_source BEFORE INSERT ON sources WHEN NEW.source='late' "
         "BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
     const std::array next{SourceReference{"early"_sv, "model"_sv, "cid"_sv},
         SourceReference{"late"_sv, "model"_sv, "cid"_sv}};
-    EXPECT_FALSE(catalog->PublishSourceReferences("scope"_sv, next, running).committed);
+    EXPECT_FALSE(catalog->PublishSourceReferences("scope"_sv, next, running).Committed());
     EXPECT_EQ(observer.Value("SELECT count(*) FROM sources"_sv), "1");
     EXPECT_EQ(catalog->LookupSource("scope"_sv, converted.source, running).result.outcome, Outcome::kFound);
 }
@@ -1028,33 +1071,35 @@ TEST_F(StorageTest, FlatRemoteReferencesAndIntegerExactsAreIndependentOfUsage) {
     auto [remote, opened] = CacheRemote::Open(root, running);
     ASSERT_NE(remote, nullptr);
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kUnknown);
-    ASSERT_TRUE(remote->SetReferencesComplete(true, running).committed);
+    ASSERT_TRUE(remote->SetReferencesComplete(true, running).Committed());
     CacheFile file{{0xffffffffffffffffULL, std::string(kTokenA)}, "bytes"};
-    EXPECT_TRUE(remote->PublishExact(ArtifactKind::kMetadata, "cid"_sv, file, running).committed);
+    EXPECT_TRUE(remote->PublishExact(ArtifactKind::kMetadata, "cid"_sv, file, running).Committed());
     EXPECT_EQ(remote->LookupExact(ArtifactKind::kMetadata, "cid"_sv, running).values.front().location.file_id, file.location.file_id);
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kUnreferenced);
-    EXPECT_TRUE(remote->MaxUsage("cid"_sv, 100, running).committed);
+    EXPECT_TRUE(remote->MaxUsage("cid"_sv, 100, running).Committed());
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kUnreferenced);
-    EXPECT_TRUE(remote->SetReferencesComplete(false, running).committed);
+    EXPECT_TRUE(remote->SetReferencesComplete(false, running).Committed());
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kUnknown);
-    EXPECT_TRUE(remote->SetReference("accepted"_sv, "model"_sv, "cid"_sv, true, running).committed);
+    EXPECT_TRUE(remote->SetReference("accepted"_sv, "model"_sv, "cid"_sv, true, running).Committed());
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kReferenced);
-    EXPECT_TRUE(remote->SetReference("accepted"_sv, "model"_sv, "different"_sv, false, running).committed);
+    EXPECT_TRUE(remote->SetReference("accepted"_sv, "model"_sv, "different"_sv, false, running).Committed());
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kReferenced);
-    EXPECT_TRUE(remote->SetReference("accepted"_sv, "model"_sv, "cid"_sv, false, running).committed);
-    EXPECT_TRUE(remote->SetReferencesComplete(true, running).committed);
+    EXPECT_TRUE(remote->SetReference("accepted"_sv, "model"_sv, "cid"_sv, false, running).Committed());
+    EXPECT_TRUE(remote->SetReferencesComplete(true, running).Committed());
     EXPECT_EQ(remote->References("cid"_sv, running).values.front().state, ReferenceState::kUnreferenced);
 }
 
 TEST_F(StorageTest, RemoteMetadataAndSourceReferenceCommitOrRollbackTogether) {
     auto [remote, opened] = CacheRemote::Open(root, running);
     ASSERT_NE(remote, nullptr);
-    ASSERT_TRUE(remote->SetReferencesComplete(true, running).committed);
+    ASSERT_TRUE(remote->SetReferencesComplete(true, running).Committed());
     const CacheFile old{{1, std::string(kTokenA)}, "metadata"};
-    ASSERT_TRUE(remote->PublishMetadata("source"_sv, old, "model-a"_sv, "cid-a"_sv, running).committed);
+    ASSERT_TRUE(remote->PublishMetadata("source"_sv, old, "model-a"_sv, "cid-a"_sv, running).Committed());
     PeerDatabase observer(root / "remote.sqlite");
     observer.Exec("CREATE TRIGGER refuse_reference BEFORE UPDATE ON content_refs BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
-    EXPECT_FALSE(remote->PublishMetadata("source"_sv, {{2, std::string(kTokenB)}, "new"}, "model-b"_sv, "cid-b"_sv, running).committed);
+    const auto failure = remote->PublishMetadata("source"_sv, {{2, std::string(kTokenB)}, "new"}, "model-b"_sv, "cid-b"_sv, running);
+    EXPECT_EQ(failure.transaction, TransactionPhase::kRolledBack);
+    EXPECT_EQ(observer.Value("SELECT value FROM exact WHERE key='source'"_sv), "metadata");
     EXPECT_EQ(remote->LookupExact(ArtifactKind::kMetadata, "source"_sv, running).values.front().location.file_id, 1);
     EXPECT_EQ(remote->References("cid-a"_sv, running).values.front().state, ReferenceState::kReferenced);
     EXPECT_EQ(remote->References("cid-b"_sv, running).values.front().state, ReferenceState::kUnreferenced);
@@ -1064,7 +1109,7 @@ TEST_F(StorageTest, BakeExactChecksEveryIdentityDimensionAndQueriesOnlyItsPartit
     auto [bake, opened] = BakeIndex::Open(root, false, running);
     ASSERT_NE(bake, nullptr);
     auto original = Baked(0xffffffffffffffffULL);
-    ASSERT_TRUE(bake->Publish(original, running).committed);
+    ASSERT_TRUE(bake->Publish(original, running).Committed());
     EXPECT_EQ(bake->LookupExact(original.key, running).values.front().location.file_id, original.file.location.file_id);
     for (int dimension = 0; dimension < 11; ++dimension) {
         auto key = original.key;
@@ -1088,7 +1133,7 @@ TEST_F(StorageTest, BakeExactChecksEveryIdentityDimensionAndQueriesOnlyItsPartit
     partition.purpose = "FULL";
     EXPECT_FALSE(bake->HasPartition(partition, running).values.front());
     auto other = Baked(0); other.key.partition.cache_version = "different-schema"; other.key.abi = "different-abi";
-    ASSERT_TRUE(bake->Publish(other, running).committed);
+    ASSERT_TRUE(bake->Publish(other, running).Committed());
     EXPECT_EQ(bake->PageObjects(std::nullopt, running).values.front().file.location.file_id, 0);
     EXPECT_EQ(bake->PageObjects(0, running).values.front().file.location.file_id, original.file.location.file_id);
     PeerDatabase observer(root / "bake.sqlite");
@@ -1104,7 +1149,7 @@ TEST_F(StorageTest, BakePageDoesNotSkipTheFirstNegativeIdWhenItsByteBudgetIsReac
     for (auto id : {sign_bit - 1, sign_bit}) {
         auto object = Baked(id);
         object.file.metadata.assign(kMaximumBytes / 2 + 1, 'x');
-        ASSERT_TRUE(bake->Publish(object, running).committed);
+        ASSERT_TRUE(bake->Publish(object, running).Committed());
     }
 
     const auto first = bake->PageObjects(std::nullopt, running);
@@ -1119,19 +1164,19 @@ TEST_F(StorageTest, BakePublicationRollbackAndRetiredInstanceCannotAffectReplace
     auto [bake, opened] = BakeIndex::Open(root, false, running);
     ASSERT_NE(bake, nullptr);
     auto old = Baked(1), current = Baked(2, kTokenB);
-    ASSERT_TRUE(bake->Publish(old, running).committed);
+    ASSERT_TRUE(bake->Publish(old, running).Committed());
     PeerDatabase observer(root / "bake.sqlite");
     observer.Exec("CREATE TRIGGER refuse_exact BEFORE INSERT ON objects BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
-    EXPECT_FALSE(bake->Publish(current, running).committed);
+    EXPECT_FALSE(bake->Publish(current, running).Committed());
     EXPECT_EQ(observer.Value("SELECT count(*) FROM objects"_sv), "1");
     EXPECT_EQ(bake->LookupExact(old.key, running).values.front().location.file_id, 1);
     observer.Exec("DROP TRIGGER refuse_exact"_sv);
-    ASSERT_TRUE(bake->Publish(current, running).committed);
+    ASSERT_TRUE(bake->Publish(current, running).Committed());
     EXPECT_EQ(bake->PageObjects(std::nullopt, running).values.size(), 2);
-    EXPECT_TRUE(bake->Revoke(old.file.location, running).committed);
-    EXPECT_TRUE(bake->Forget(old.file.location, running).committed);
+    EXPECT_TRUE(bake->Revoke(old.file.location, running).Committed());
+    EXPECT_TRUE(bake->Forget(old.file.location, running).Committed());
     auto reused = Baked(1, kTokenB);
-    ASSERT_TRUE(bake->Publish(reused, running).committed);
+    ASSERT_TRUE(bake->Publish(reused, running).Committed());
     EXPECT_EQ(bake->Revoke(old.file.location, running).outcome, Outcome::kRejected);
     EXPECT_EQ(bake->LookupExact(old.key, running).values.front().location.instance, kTokenB.c_str());
     EXPECT_EQ(bake->Forget(reused.file.location, running).outcome, Outcome::kRejected);
@@ -1144,7 +1189,7 @@ TEST_F(StorageTest, BakeReadOnlyMissingDoesNotCreateAndExistingCannotWrite) {
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator(root), std::filesystem::directory_iterator{}), before);
     {
         auto [writer, result] = BakeIndex::Open(root, false, running);
-        ASSERT_NE(writer, nullptr); ASSERT_TRUE(writer->Publish(Baked(0), running).committed);
+        ASSERT_NE(writer, nullptr); ASSERT_TRUE(writer->Publish(Baked(0), running).Committed());
     }
     const auto original = FileBytes(root / "bake.sqlite");
     {
@@ -1164,21 +1209,21 @@ TEST_F(StorageTest, MaintenanceResetAllAndConditionalCompletionAreAtomicAndPersi
     ASSERT_NE(catalog, nullptr);
     auto state = catalog->ReadMaintenance(running).values.front();
     EXPECT_FALSE(state.last_success_utc.has_value()); EXPECT_EQ(state.reset_revision, 0); EXPECT_FALSE(state.pending_all);
-    ASSERT_TRUE(catalog->CompleteMaintenance(0, 100, running).committed);
-    ASSERT_TRUE(catalog->ResetMaintenance(true, running).committed);
+    ASSERT_TRUE(catalog->CompleteMaintenance(0, 100, running).Committed());
+    ASSERT_TRUE(catalog->ResetMaintenance(true, running).Committed());
     EXPECT_EQ(catalog->CompleteMaintenance(0, 200, running).outcome, Outcome::kRejected);
     state = catalog->ReadMaintenance(running).values.front();
     EXPECT_FALSE(state.last_success_utc.has_value()); EXPECT_EQ(state.reset_revision, 1); EXPECT_TRUE(state.pending_all);
-    ASSERT_TRUE(catalog->ResetMaintenance(false, running).committed);
+    ASSERT_TRUE(catalog->ResetMaintenance(false, running).Committed());
     EXPECT_TRUE(catalog->ReadMaintenance(running).values.front().pending_all);
     PeerDatabase observer(root / "catalog.sqlite");
     observer.Exec("CREATE TRIGGER refuse_maintenance BEFORE UPDATE ON maintenance BEGIN SELECT RAISE(ABORT,'injected'); END"_sv);
-    EXPECT_FALSE(catalog->CompleteMaintenance(2, 300, running).committed);
-    EXPECT_FALSE(catalog->ResetMaintenance(true, running).committed);
+    EXPECT_FALSE(catalog->CompleteMaintenance(2, 300, running).Committed());
+    EXPECT_FALSE(catalog->ResetMaintenance(true, running).Committed());
     state = catalog->ReadMaintenance(running).values.front();
     EXPECT_FALSE(state.last_success_utc.has_value()); EXPECT_EQ(state.reset_revision, 2); EXPECT_TRUE(state.pending_all);
     observer.Exec("DROP TRIGGER refuse_maintenance"_sv);
-    ASSERT_TRUE(catalog->CompleteMaintenance(2, 300, running).committed);
+    ASSERT_TRUE(catalog->CompleteMaintenance(2, 300, running).Committed());
     state = catalog->ReadMaintenance(running).values.front();
     EXPECT_EQ(state.last_success_utc, 300); EXPECT_FALSE(state.pending_all);
     catalog.reset();

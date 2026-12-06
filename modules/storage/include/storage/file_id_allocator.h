@@ -16,7 +16,8 @@ namespace ysm::storage {
 class FileIdAllocator final {
 public:
     static std::pair<std::unique_ptr<FileIdAllocator>, Result> Open(
-        const std::filesystem::path& root, const CancellationState& cancelled);
+        const std::filesystem::path& root, const CancellationState& cancelled,
+        SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~FileIdAllocator();
     Values<std::uint64_t> Allocate(const CancellationState& cancelled);
     FileIdAllocator(const FileIdAllocator&) = delete;

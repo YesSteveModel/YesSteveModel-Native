@@ -752,9 +752,11 @@ absl::StatusOr<NormalizedAudio> NormalizeRetained(
             return absl::DataLossError("Invalid retained Opus packet");
         }
         decoded += static_cast<std::uint64_t>(frames);
-        auto granule = parsed.origin + decoded;
+        auto granule = decoded;
         if (index + 1 == parsed.packets.size()) {
-            granule = parsed.final_granule;
+            // Repagination can merge all audio into its EOS page. A zero
+            // origin keeps the final granule unambiguous in that case.
+            granule = parsed.final_granule - parsed.origin;
         }
         audio_packets.push_back(OggMuxPacket{bytes, granule});
     }
@@ -794,7 +796,7 @@ absl::StatusOr<NormalizedAudio> NormalizeRetained(
     };
     auto status = PackChunks(
         result, tag_packet, *tag_pages, audio_packets, *audio_pages,
-        parsed.origin + parsed.facts.pre_skip, options.page_limit);
+        parsed.facts.pre_skip, options.page_limit);
     if (!status.ok()) {
         return status;
     }

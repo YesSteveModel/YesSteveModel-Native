@@ -53,7 +53,7 @@ Result MaxCacheUsage(Connection& connection, std::string_view container, std::in
     if (utc_seconds < 0) throw std::invalid_argument("Negative usage event time");
     auto& query = connection.Query("INSERT INTO usage(container,seconds) VALUES(?,?) ON CONFLICT(container) "
         "DO UPDATE SET seconds=max(seconds,excluded.seconds)"_sv);
-    BindText(query, 1, container); query.bind(2, utc_seconds); query.exec();
+    BindText(query, 1, container); query.bind(2, utc_seconds); connection.Write(query);
     return Success();
 }
 Values<std::int64_t> ReadCacheUsage(Connection& connection, std::string_view container) {
@@ -70,9 +70,9 @@ YSM_PIMPL_DEFINITION(CacheRemote)
 CacheRemote::CacheRemote() = default;
 CacheRemote::~CacheRemote() = default;
 std::pair<std::unique_ptr<CacheRemote>, Result> CacheRemote::Open(
-    const std::filesystem::path& root, const CancellationState& cancelled, bool existing_only) {
+    const std::filesystem::path& root, const CancellationState& cancelled, bool existing_only, SchemaCommitted schema_committed) {
     auto owner = std::unique_ptr<CacheRemote>(new CacheRemote());
-    auto [connection, result] = OpenState(root, kLayout, cancelled, false, existing_only);
+    auto [connection, result] = OpenState(root, kLayout, cancelled, schema_committed, false, existing_only);
     if (!connection) return {nullptr, result};
     owner->Pimpl().connection = std::move(connection);
 
@@ -94,12 +94,12 @@ Result CacheRemote::PublishMetadata(std::string_view source, const CacheFile& fi
     std::string_view container, const CancellationState& cancelled) {
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         CheckKey(source); CheckKey(model); CheckKey(container);
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         PublishCacheFile(connection, ArtifactKind::kMetadata, source, file);
         auto& query = connection.Query("INSERT INTO content_refs(source,model,container) VALUES(?,?,?) "
             "ON CONFLICT(source) DO UPDATE SET model=excluded.model,container=excluded.container"_sv);
         BindText(query, 1, source); BindText(query, 2, model); BindText(query, 3, container); query.exec();
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Result CacheRemote::SetReference(std::string_view source, std::string_view model, std::string_view container,
@@ -109,13 +109,13 @@ Result CacheRemote::SetReference(std::string_view source, std::string_view model
         auto& query = connection.Query(present
             ? "INSERT INTO content_refs(source,model,container) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET model=excluded.model,container=excluded.container"_sv
             : "DELETE FROM content_refs WHERE source=? AND model=? AND container=?"_sv);
-        BindText(query, 1, source); BindText(query, 2, model); BindText(query, 3, container); query.exec(); return Success();
+        BindText(query, 1, source); BindText(query, 2, model); BindText(query, 3, container); connection.Write(query); return Success();
     });
 }
 Result CacheRemote::SetReferencesComplete(bool complete, const CancellationState& cancelled) {
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         auto& query = connection.Query("UPDATE coverage SET complete=? WHERE id=1"_sv);
-        query.bind(1, static_cast<int>(complete)); query.exec(); return Success();
+        query.bind(1, static_cast<int>(complete)); connection.Write(query); return Success();
     });
 }
 Values<ContentReferences> CacheRemote::References(std::string_view container,

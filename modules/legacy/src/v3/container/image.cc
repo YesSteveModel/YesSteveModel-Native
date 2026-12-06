@@ -11,7 +11,6 @@
 namespace ysm::legacy::v3::container {
 namespace {
 constexpr std::uint32_t kImageDimensionLimit = 4'096;
-constexpr std::size_t kCodecHeadroom = 1024 * 1024;
 
 ::ysm::codec::ImageFormat CodecFormat(ImageEncoding encoding) noexcept {
     switch (encoding) {
@@ -88,27 +87,25 @@ absl::Status ValidateHistoricalImage(const LegacyImage& image) {
     return absl::OkStatus();
 }
 
-absl::StatusOr<::ysm::codec::EncodeResult> EncodeForRole(BufferViewR pixels,
+absl::StatusOr<::ysm::codec::EncodedImage> EncodeForRole(BufferViewR pixels,
                                                          std::uint32_t width,
                                                          std::uint32_t height,
-                                                         BufferView output,
                                                          ImageRole role) {
     switch (role) {
         case ImageRole::kTexture:
-            return ::ysm::codec::ImageEncodeLossless(pixels, width, height,
-                                                     output);
+            return ::ysm::codec::ImageEncodeLossless(pixels, width, height);
         case ImageRole::kGui:
-            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, output,
-                                                  260, 450);
+            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, 260,
+                                                  450);
         case ImageRole::kAvatar:
-            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, output,
-                                                  320, 320);
+            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, 320,
+                                                  320);
         case ImageRole::kIcon:
-            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, output,
-                                                  192, 192);
+            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, 192,
+                                                  192);
         case ImageRole::kThumbnail:
-            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, output,
-                                                  156, 270);
+            return ::ysm::codec::ImageEncodeLossy(pixels, width, height, 156,
+                                                  270);
     }
     return absl::FailedPreconditionError("Image role was not selected");
 }
@@ -142,19 +139,12 @@ absl::Status PrepareImage(LegacyImage& image, ImageRole role) {
         image.bytes.reset();
     }
 
-    if (raw_size > BufferManaged::kMaxSize - kCodecHeadroom) {
-        return absl::FailedPreconditionError(
-            "Image output cannot fit a native buffer");
-    }
-    const auto output_capacity = raw_size + kCodecHeadroom;
-    BufferManaged output(output_capacity);
-    auto encoded = EncodeForRole(BufferViewR(pixels), image.width, image.height,
-                                 output, role);
-    if (!encoded.ok() || encoded->size > output.size()) {
+    auto encoded =
+        EncodeForRole(BufferViewR(pixels), image.width, image.height, role);
+    if (!encoded.ok()) {
         return absl::FailedPreconditionError("Shared image encoding failed");
     }
-    output.resize(encoded->size);
-    const auto probed = ::ysm::codec::ImageProbe(BufferViewR(output));
+    const auto probed = ::ysm::codec::ImageProbe(BufferViewR(encoded->bytes));
     if (!probed.ok() || probed->format != encoded->info.format ||
         probed->width != encoded->info.width ||
         probed->height != encoded->info.height || probed->frame_count != 1) {
@@ -165,7 +155,7 @@ absl::Status PrepareImage(LegacyImage& image, ImageRole role) {
     ImageEncoding encoding;
     YSM_ASSIGN_OR_RETURN(encoding, ImageEncodingFor(encoded->info.format));
     pixels.reset();
-    image.bytes = std::move(output);
+    image.bytes = std::move(encoded->bytes);
     image.width = encoded->info.width;
     image.height = encoded->info.height;
     image.encoding = encoding;

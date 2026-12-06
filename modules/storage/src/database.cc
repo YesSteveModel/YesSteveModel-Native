@@ -109,7 +109,7 @@ Creation ClaimCreation(const std::filesystem::path& path) {
 }  // namespace
 
 Result Success(Outcome outcome) {
-    return {.outcome = outcome, .committed = outcome == Outcome::kCommitted};
+    return {.outcome = outcome};
 }
 Result Error(Failure failure, std::string_view diagnostic, int code,
     FailureLog failure_log) {
@@ -241,7 +241,7 @@ void CheckTable(SQLite::Database& db, std::string_view table, std::initializer_l
 }
 
 std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& path, const Layout& layout, Wait& wait,
-    bool read_only, bool existing_only) {
+    SchemaCommitted schema_committed, bool read_only, bool existing_only) {
     if (Initialize() != SQLITE_OK) throw std::runtime_error("Private allocator initialization failed");
     const auto native_path = NativePath(path);
     if (read_only || existing_only) CheckLocation(native_path, false);
@@ -259,12 +259,11 @@ std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& pa
     });
     const auto application = Scalar(*db, "PRAGMA application_id"_sv);
     const auto version = Scalar(*db, "PRAGMA user_version"_sv);
-    if (application == 0 && version == 0 && Scalar(*db, "SELECT count(*) FROM sqlite_schema"_sv) == 0) {
+    const bool initialize = application == 0 && version == 0 && Scalar(*db, "SELECT count(*) FROM sqlite_schema"_sv) == 0;
+    if (initialize) {
         if (creation == Creation::kRaced)
             throw SQLite::Exception("Concurrent storage initialization has not committed", SQLITE_BUSY);
         RequireLayout(creation == Creation::kCreated, "Existing uninitialized storage database"_sv);
-        YSM_LOG(INFO, "Storage role={} stage=initialize epoch={} revision={}",
-            layout.role, layout.epoch, layout.revision);
         db->exec(std::string(layout.schema));
         if (layout.epoch != 0) {
             db->exec("CREATE TABLE storage_meta(id INTEGER PRIMARY KEY CHECK(id=1),"
@@ -279,6 +278,16 @@ std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& pa
     if (wait.stop()) throw SQLite::Exception("Storage initialization cancelled", SQLITE_INTERRUPT);
     db->exec("COMMIT");
     rollback.Release();
+    if (initialize) {
+        const auto before_observer = std::chrono::steady_clock::now();
+        try {
+            schema_committed(layout.role);
+        } catch (...) {
+            // A diagnostic callback cannot change the outcome of an already committed schema.
+        }
+        // Synchronous reporting is outside the SQLite busy budget.
+        wait.deadline += std::chrono::steady_clock::now() - before_observer;
+    }
     const auto expected_mode = layout.journal_mode;
     auto mode = db->execAndGet("PRAGMA journal_mode").getString();
     if (!read_only && mode != expected_mode)
@@ -308,7 +317,37 @@ SQLite::Statement& Connection::Query(std::string_view sql) {
 }
 void Connection::Exec(std::string_view sql) { Query(sql).exec(); }
 
-bool Connection::Clean(FailureLog failure_log) {
+void Connection::BeginWrite() {
+    Exec("BEGIN IMMEDIATE"_sv);
+    write_state_ = WriteState::kActive;
+}
+
+void Connection::CommitWrite() {
+    auto& commit = Query("COMMIT"_sv);
+    write_state_ = WriteState::kCommitting;
+    commit.exec();
+    write_state_ = WriteState::kCommitted;
+}
+
+void Connection::Write(SQLite::Statement& statement) {
+    if (write_state_ == WriteState::kActive) {
+        statement.exec();
+        return;
+    }
+    write_state_ = WriteState::kImplicit;
+    statement.exec();
+    write_state_ = WriteState::kCommitted;
+}
+
+bool Connection::WriteReturningOne(SQLite::Statement& statement, std::string_view multiple_rows) {
+    write_state_ = WriteState::kImplicit;
+    const auto found = statement.executeStep();
+    if (found && statement.executeStep()) throw SQLite::Exception(std::string(multiple_rows), SQLITE_CORRUPT);
+    write_state_ = found ? WriteState::kCommitted : WriteState::kNone;
+    return found;
+}
+
+std::pair<bool, TransactionPhase> Connection::Clean(FailureLog failure_log) {
     bool clean = true;
     for (const auto& [sql, statement] : statements_) {
         // reset reports the preceding step's failure even when the reset
@@ -320,18 +359,39 @@ bool Connection::Clean(FailureLog failure_log) {
         clean &= !sqlite3_stmt_busy(statement);
         clean &= sqlite3_clear_bindings(statement) == SQLITE_OK;
     }
-    if (!sqlite3_get_autocommit(db_->getHandle())) {
+    const bool transaction_active = !sqlite3_get_autocommit(db_->getHandle());
+    bool rolled_back = false;
+    if (transaction_active) {
         Wait recovery;
         Hooks hooks(*db_, recovery);
         const auto code = sqlite3_exec(db_->getHandle(), "ROLLBACK", nullptr, nullptr, nullptr);
+        rolled_back = code == SQLITE_OK;
         if (code != SQLITE_OK) Error(Failure::kInternal, "Storage rollback failed"_sv,
             sqlite3_extended_errcode(db_->getHandle()), failure_log);
     }
-    return clean && sqlite3_get_autocommit(db_->getHandle());
+    auto phase = TransactionPhase::kNotCommitted;
+    switch (std::exchange(write_state_, WriteState::kNone)) {
+        case WriteState::kNone:
+            break;
+        case WriteState::kActive:
+            // SQLite can roll an explicit transaction back while executing its body.
+            phase = !transaction_active || rolled_back ? TransactionPhase::kRolledBack : TransactionPhase::kUnknown;
+            break;
+        case WriteState::kCommitting:
+        case WriteState::kImplicit:
+            // Autocommit alone cannot distinguish a failed commit from a rollback.
+            phase = rolled_back ? TransactionPhase::kRolledBack : TransactionPhase::kUnknown;
+            break;
+        case WriteState::kCommitted:
+            phase = TransactionPhase::kCommitted;
+            break;
+    }
+    return {clean && sqlite3_get_autocommit(db_->getHandle()), phase};
 }
 
 std::pair<std::unique_ptr<Connection>, Result> OpenState(
     const std::filesystem::path& root, const Layout& layout, const CancellationState& cancelled,
+    SchemaCommitted schema_committed,
     bool read_only, bool existing_only) {
     const auto path = root / layout.filename;
     const auto failure_log = layout.failure_log;
@@ -345,7 +405,7 @@ std::pair<std::unique_ptr<Connection>, Result> OpenState(
                 (!error || error == std::errc::no_such_file_or_directory)) return {nullptr, Success(Outcome::kMissing)};
             if (error) throw std::filesystem::filesystem_error("Storage observation failed", path, error);
         }
-        auto db = OpenConnection(path, layout, wait, read_only, existing_only);
+        auto db = OpenConnection(path, layout, wait, schema_committed, read_only, existing_only);
         return {std::make_unique<Connection>(std::move(db), path), Success(Outcome::kFound)};
     } catch (const SQLite::Exception& exception) {
         if (failure_log == FailureLog::kDebug)

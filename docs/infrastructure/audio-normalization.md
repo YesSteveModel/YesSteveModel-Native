@@ -1,8 +1,8 @@
 # 音频规范化
 
-[返回基建总览](../infrastructure_cn.md)
+[返回基建总览](../infrastructure.md)
 
-主要头文件：`<codec/audio.h>`。`InspectAudio`、`NormalizeAudio`、`ValidatePrefix` 和 `ValidateComplete` 是生成期音频入口；Java 的同步入口是 `AudioNormalizer`。容器选择、计价、存储和发布仍由 Java 拥有。
+生成期音频入口 `InspectAudio`、`NormalizeAudio`、`ValidatePrefix` 和 `ValidateComplete` 定义在 `<codec/audio.h>`。Raw 通过 Java 的 `AudioNormalizer` 同步调用并由 Java 计价。v3 projector 直接调用 `NormalizeAudio`，保留 Opus packet 并重新分页，将 Vorbis 转为 Opus。Projector 交付 Manifest 声音条目和音频块，Java 写入、验证并发布容器。
 
 ## 输入与候选
 
@@ -14,6 +14,6 @@
 
 ## 时间轴与失败
 
-公共 `AudioFacts::frames` 是扣除 Opus pre-skip/尾裁剪或 Vorbis EOS 后的有效 frame。转码长度使用整数半向上舍入：`round(source_frames * 48000 / source_rate)`。Ogg granule 是权威时间轴；调用方提供的 frame 数只参与一致性检查，不能覆盖来源 EOS。
+公共 `AudioFacts::frames` 是扣除 Opus pre-skip 和尾裁剪或 Vorbis EOS 后的有效 frame。保留 Opus packet 时，输出 granule 相对流起点计数，即使重新分页后首个音频页同时为 EOS，也能保留原来的尾裁剪。转码长度按 `round(source_frames * 48000 / source_rate)` 计算，半数向上舍入。调用方提供的 frame 数仅用于校验来源时间轴。
 
 `NormalizeAudioResult` 的失败同时保留 `AudioFailureKind`、`AudioStage` 和 `absl::Status`。取消在有限 packet/输出边界观察，失败不返回部分 candidate。JNI `AudioNormalizer.Result` 用单一 owner 保活首页和全部 direct chunk；结果关闭后不得继续使用其 `ByteBuffer` view，同一结果的读取与关闭必须串行。

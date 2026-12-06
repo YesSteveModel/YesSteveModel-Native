@@ -5,8 +5,6 @@
 namespace ysm::codec::image {
 namespace {
 constexpr BufferFixed<3> kJpegStart{0xFF, 0xD8, 0xFF};
-constexpr Byte kJfifMarker = 0xE0;
-constexpr Byte kExifMarker = 0xE1;
 
 struct HandleDeleter {
     void operator()(void* ptr) const noexcept { tj3Destroy(ptr); }
@@ -16,14 +14,17 @@ using HandlePtr = std::unique_ptr<void, HandleDeleter>;
 }  // namespace
 
 bool JpegDecoder::Is(BufferViewR img) const {
-    return img.size() > 16 && Cmp(img.subspan(0, 3), kJpegStart) &&
-           (img[3] == kJfifMarker || img[3] == kExifMarker);
+    return img.size() > kJpegStart.size() &&
+           Cmp(img.first(kJpegStart.size()), kJpegStart);
 }
 
 absl::StatusOr<ImageInfo> JpegDecoder::Probe(BufferViewR img) const {
     HandlePtr handle(tj3Init(TJINIT::TJINIT_DECOMPRESS));
+    YSM_ASSERT(handle, absl::ResourceExhaustedError(
+                           "JPEG context allocation failed."sv));
+    // TurboJPEG combines malformed media and runtime errors.
     YSM_ASSERT(0 == tj3DecompressHeader(handle.get(), img.data(), img.size()),
-               DataCorruption());
+               absl::InternalError(tj3GetErrorStr(handle.get())));
 
     auto width = tj3Get(handle.get(), TJPARAM::TJPARAM_JPEGWIDTH);
     auto height = tj3Get(handle.get(), TJPARAM::TJPARAM_JPEGHEIGHT);
@@ -36,9 +37,11 @@ absl::StatusOr<ImageInfo> JpegDecoder::Probe(BufferViewR img) const {
 absl::Status JpegDecoder::Decode(BufferViewR img, const ImageInfo& info,
                                  BufferView dst) const {
     HandlePtr handle(tj3Init(TJINIT::TJINIT_DECOMPRESS));
+    YSM_ASSERT(handle, absl::ResourceExhaustedError(
+                           "JPEG context allocation failed."sv));
     YSM_ASSERT(0 == tj3Decompress8(handle.get(), img.data(), img.size(),
                                    dst.data(), info.width * 4, TJPF::TJPF_RGBA),
-               DataCorruption());
+               absl::InternalError(tj3GetErrorStr(handle.get())));
     return OkStatus();
 }
 }  // namespace ysm::codec::image

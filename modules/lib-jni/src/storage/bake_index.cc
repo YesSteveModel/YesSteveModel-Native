@@ -15,10 +15,10 @@ storage::BakeKey Key(jint kind, const std::vector<std::string>& text) {
 
 }  // namespace
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeBakeIndex;nOpen(Ljava/lang/String;ZJ)J", (root, read_only, cancelled), jlong{0}) {
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeBakeIndex;nOpen(Ljava/lang/String;ZJLjava/util/function/IntConsumer;)J", (root, read_only, cancelled, schema_committed), jlong{0}) {
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
     YSM_DECLARE_OR_RETURN(path, PathInput(env, root));
-    return Complete(env, [&] { return storage::BakeIndex::Open(path, read_only, *token); });
+    return Complete(env, [&] { return storage::BakeIndex::Open(path, read_only, *token, SchemaObserver(env, schema_committed)); });
 }
 
 YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeBakeIndex;nPageObjects(JZJJ)J", (handle, has_after, after, cancelled), jlong{0}) {

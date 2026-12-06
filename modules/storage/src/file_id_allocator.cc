@@ -46,9 +46,9 @@ YSM_PIMPL_DEFINITION(FileIdAllocator)
 FileIdAllocator::FileIdAllocator() = default;
 FileIdAllocator::~FileIdAllocator() = default;
 std::pair<std::unique_ptr<FileIdAllocator>, Result> FileIdAllocator::Open(
-    const std::filesystem::path& root, const CancellationState& cancelled) {
+    const std::filesystem::path& root, const CancellationState& cancelled, SchemaCommitted schema_committed) {
     auto owner = std::unique_ptr<FileIdAllocator>(new FileIdAllocator());
-    auto [connection, result] = OpenState(root, kLayout, cancelled);
+    auto [connection, result] = OpenState(root, kLayout, cancelled, schema_committed);
     if (!connection) return {nullptr, result};
     owner->Pimpl().connection = std::move(connection);
     return {std::move(owner), result};
@@ -56,7 +56,7 @@ std::pair<std::unique_ptr<FileIdAllocator>, Result> FileIdAllocator::Open(
 
 Values<std::uint64_t> FileIdAllocator::Allocate(const CancellationState& cancelled) {
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) -> Values<std::uint64_t> {
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         auto& query = connection.Query("SELECT next_id,exhausted FROM allocator WHERE id=1"_sv);
         if (!query.executeStep()) throw SQLite::Exception("Missing allocator state", SQLITE_CORRUPT);
         const auto id = UnsignedId(query, 0);
@@ -65,7 +65,7 @@ Values<std::uint64_t> FileIdAllocator::Allocate(const CancellationState& cancell
         const bool exhausted = id == (std::numeric_limits<std::uint64_t>::max)();
         update.bind(1, SignedId(exhausted ? id : id + 1)); update.bind(2, static_cast<int>(exhausted)); update.exec();
         Values<std::uint64_t> output{.result = Success(), .values = {id}};
-        connection.Exec("COMMIT"_sv);
+        connection.CommitWrite();
         return output;
     });
 }

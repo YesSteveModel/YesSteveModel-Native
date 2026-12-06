@@ -121,9 +121,9 @@ YSM_PIMPL_DEFINITION(CacheCatalog)
 CacheCatalog::CacheCatalog() = default;
 CacheCatalog::~CacheCatalog() = default;
 std::pair<std::unique_ptr<CacheCatalog>, Result> CacheCatalog::Open(
-    const std::filesystem::path& root, const CancellationState& cancelled, bool existing_only) {
+    const std::filesystem::path& root, const CancellationState& cancelled, bool existing_only, SchemaCommitted schema_committed) {
     auto owner = std::unique_ptr<CacheCatalog>(new CacheCatalog());
-    auto [connection, result] = OpenState(root, kLayout, cancelled, false, existing_only);
+    auto [connection, result] = OpenState(root, kLayout, cancelled, schema_committed, false, existing_only);
     if (!connection) return {nullptr, result};
     owner->Pimpl().connection = std::move(connection);
 
@@ -154,7 +154,7 @@ Result CacheCatalog::PublishDirectory(std::string_view key, std::string_view met
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         CheckKey(key); CheckPayload(metadata);
         auto& query = connection.Query("INSERT INTO directories(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"_sv);
-        BindText(query, 1, key); BindBlob(query, 2, metadata); query.exec(); return Success();
+        BindText(query, 1, key); BindBlob(query, 2, metadata); connection.Write(query); return Success();
     });
 }
 Values<CacheSource> CacheCatalog::LookupSource(std::string_view scope, std::string_view source,
@@ -199,7 +199,7 @@ Result CacheCatalog::PublishSource(std::string_view scope, const CacheSource& so
         CheckKey(scope); CheckKey(source.source); CheckKey(source.model); CheckKey(source.container);
         CheckPayload(source.observation, source.metadata);
         if (scope.empty() || source.source.empty()) throw std::invalid_argument("Empty source scope or key");
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         auto& domain = connection.Query("INSERT INTO scopes(scope,complete) VALUES(?,0) ON CONFLICT(scope) DO NOTHING"_sv);
         BindText(domain, 1, scope); domain.exec();
         if (source.converted) {
@@ -227,7 +227,7 @@ Result CacheCatalog::PublishSource(std::string_view scope, const CacheSource& so
         if (source.converted) BindLocation(query, 5, source.converted->location);
         else { query.bind(5); query.bind(6); }
         BindBlob(query, 7, source.observation); BindBlob(query, 8, source.metadata); query.exec();
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Result CacheCatalog::PublishSourceReferences(std::string_view scope, std::span<const SourceReference> sources,
@@ -240,7 +240,7 @@ Result CacheCatalog::PublishSourceReferences(std::string_view scope, std::span<c
             CheckKey(source.source); CheckKey(source.model); CheckKey(source.container);
             if (source.source.empty()) throw std::invalid_argument("Empty source key");
         }
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         auto& domain = connection.Query("INSERT INTO scopes(scope,complete) VALUES(?,0) ON CONFLICT(scope) DO NOTHING"_sv);
         BindText(domain, 1, scope);
         domain.exec();
@@ -258,7 +258,7 @@ Result CacheCatalog::PublishSourceReferences(std::string_view scope, std::span<c
             query.reset();
         }
         if (cancelled.IsRequested()) return Error(Failure::kCancelled, "Operation cancelled"_sv);
-        connection.Exec("COMMIT"_sv);
+        connection.CommitWrite();
         return Success();
     });
 }
@@ -267,13 +267,13 @@ Result CacheCatalog::SetScopeComplete(std::string_view scope, bool complete, con
         CheckKey(scope);
         if (scope.empty()) throw std::invalid_argument("Empty source scope");
         auto& query = connection.Query("INSERT INTO scopes(scope,complete) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET complete=excluded.complete"_sv);
-        BindText(query, 1, scope); query.bind(2, static_cast<int>(complete)); query.exec(); return Success();
+        BindText(query, 1, scope); query.bind(2, static_cast<int>(complete)); connection.Write(query); return Success();
     });
 }
 Result CacheCatalog::SetReferencesComplete(bool complete, const CancellationState& cancelled) {
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         auto& query = connection.Query("UPDATE coverage SET complete=? WHERE id=1"_sv);
-        query.bind(1, static_cast<int>(complete)); query.exec(); return Success();
+        query.bind(1, static_cast<int>(complete)); connection.Write(query); return Success();
     });
 }
 Values<CacheScope> CacheCatalog::PageScopes(std::string_view after_scope, const CancellationState& cancelled) {
@@ -291,13 +291,13 @@ Result CacheCatalog::FinishScan(std::string_view scope, std::span<const std::str
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         CheckKey(scope);
         if (obsolete_sources.size() >= kMaximumRows) throw std::invalid_argument("Source retirement exceeds bound");
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         for (const auto& source : obsolete_sources) {
             CheckKey(source);
             auto& query = connection.Query("DELETE FROM sources WHERE scope=? AND source=?"_sv);
             BindText(query, 1, scope); BindText(query, 2, source); query.exec();
         }
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Values<ContentReferences> CacheCatalog::References(std::string_view container,
@@ -350,7 +350,7 @@ Values<bool> CacheCatalog::OwnsFile(std::uint64_t file_id, const CancellationSta
 }
 Result CacheCatalog::RevokeConverted(const CacheLocation& location, const CancellationState& cancelled) {
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         auto& existing = connection.Query("SELECT 1 FROM objects WHERE file_id=? AND instance=?"_sv);
         BindLocation(existing, 1, location);
         if (!existing.executeStep()) return Success(Outcome::kRejected);
@@ -358,7 +358,7 @@ Result CacheCatalog::RevokeConverted(const CacheLocation& location, const Cancel
         BindLocation(sources, 1, location); sources.exec();
         auto& object = connection.Query("UPDATE objects SET reusable=0 WHERE file_id=? AND instance=?"_sv);
         BindLocation(object, 1, location); object.exec();
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Result CacheCatalog::ForgetConverted(const CacheLocation& location, const CancellationState& cancelled) {
@@ -366,8 +366,7 @@ Result CacheCatalog::ForgetConverted(const CacheLocation& location, const Cancel
         auto& query = connection.Query("DELETE FROM objects WHERE file_id=?1 AND instance=?2 AND reusable=0 "
             "AND NOT EXISTS(SELECT 1 FROM sources WHERE file_id=?1 AND instance=?2) RETURNING file_id"_sv);
         BindLocation(query, 1, location);
-        const auto found = query.executeStep();
-        if (found && query.executeStep()) throw SQLite::Exception("Multiple converted objects", SQLITE_CORRUPT);
+        const auto found = connection.WriteReturningOne(query, "Multiple converted objects"_sv);
         return Success(found ? Outcome::kCommitted : Outcome::kRejected);
     });
 }
@@ -378,13 +377,13 @@ Values<CacheMaintenance> CacheCatalog::ReadMaintenance(const CancellationState& 
 }
 Result CacheCatalog::ResetMaintenance(bool request_all, const CancellationState& cancelled) {
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         const auto state = ReadMaintenanceState(connection);
         if (state.reset_revision == (std::numeric_limits<std::uint64_t>::max)())
             return Error(Failure::kCapacity, "Cache maintenance revision exhausted"_sv);
         auto& query = connection.Query("UPDATE maintenance SET last_success=NULL,reset_revision=?,pending_all=? WHERE id=1"_sv);
         query.bind(1, SignedId(state.reset_revision + 1)); query.bind(2, static_cast<int>(request_all || state.pending_all)); query.exec();
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Result CacheCatalog::CompleteMaintenance(std::uint64_t accepted_revision, std::int64_t utc_seconds,
@@ -393,8 +392,7 @@ Result CacheCatalog::CompleteMaintenance(std::uint64_t accepted_revision, std::i
         if (utc_seconds < 0) throw std::invalid_argument("Negative maintenance completion time");
         auto& query = connection.Query("UPDATE maintenance SET last_success=?,pending_all=0 WHERE id=1 AND reset_revision=? RETURNING id"_sv);
         query.bind(1, utc_seconds); query.bind(2, SignedId(accepted_revision));
-        const bool found = query.executeStep();
-        if (found && query.executeStep()) throw SQLite::Exception("Multiple maintenance records", SQLITE_CORRUPT);
+        const bool found = connection.WriteReturningOne(query, "Multiple maintenance records"_sv);
         return Success(found ? Outcome::kCommitted : Outcome::kRejected);
     });
 }

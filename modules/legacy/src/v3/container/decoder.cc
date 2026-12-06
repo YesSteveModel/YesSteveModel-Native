@@ -690,9 +690,6 @@ enum class SoundDisposition : std::uint8_t {
 struct SoundClassification {
     SoundDisposition disposition{SoundDisposition::kUnknown};
     SoundEncoding encoding{SoundEncoding::kVorbis};
-    std::uint32_t channels{};
-    std::uint32_t sample_rate{};
-    std::uint64_t samples{};
     std::string diagnostic;
 };
 
@@ -728,9 +725,8 @@ SoundClassification DetectSound(BufferViewR bytes) {
     constexpr BufferFixed<7> kVorbis{1, 'v', 'o', 'r', 'b', 'i', 's'};
     if (bytes.size() < kOgg.size() ||
         !Cmp(Slice(bytes, 0, kOgg.size()), kOgg)) {
-        return {
-            SoundDisposition::kUnknown,        SoundEncoding::kVorbis, 0, 0, 0,
-            "no Ogg capture pattern was found"};
+        return {SoundDisposition::kUnknown, SoundEncoding::kVorbis,
+                "no Ogg capture pattern was found"};
     }
 
     const bool looks_opus = FirstOggPacketHasPrefix(bytes, kOpus);
@@ -740,9 +736,6 @@ SoundClassification DetectSound(BufferViewR bytes) {
         return {looks_opus || looks_vorbis ? SoundDisposition::kCorruptSupported
                                            : SoundDisposition::kUnknown,
                 looks_opus ? SoundEncoding::kOpus : SoundEncoding::kVorbis,
-                0,
-                0,
-                0,
                 looks_opus || looks_vorbis
                     ? std::string(facts.status().message())
                     : "no supported Vorbis or Opus stream was found"};
@@ -751,9 +744,6 @@ SoundClassification DetectSound(BufferViewR bytes) {
             facts->codec == ::ysm::codec::AudioCodec::kOpus
                 ? SoundEncoding::kOpus
                 : SoundEncoding::kVorbis,
-            facts->channels,
-            facts->sample_rate,
-            facts->frames,
             {}};
 }
 
@@ -765,9 +755,6 @@ bool ParseSound(auto& context, LegacySound& value, bool& playable) {
     switch (classification.disposition) {
         case SoundDisposition::kPlayable:
             value.encoding = classification.encoding;
-            value.channels = classification.channels;
-            value.sample_rate = classification.sample_rate;
-            value.samples = classification.samples;
             playable = true;
             return true;
         case SoundDisposition::kUnknown:

@@ -45,7 +45,7 @@ constexpr Layout kLayout{
 void CheckFact(std::string_view player, FactKind kind, std::string_view identity) {
     CheckKey(player); CheckKey(identity);
     const auto number = static_cast<int>(kind);
-    if (player.size() != 36 || number < 0 || number > 2 ||
+    if (player.size() != 36 || number < 0 || number > static_cast<int>(FactKind::kTexture) ||
         (kind == FactKind::kLocalSelection ? !identity.empty() : identity.empty()))
         throw std::invalid_argument("Invalid player fact key representation");
 }
@@ -63,7 +63,7 @@ Values<PlayerFact> WriteFact(Connection& connection, std::string_view player, Fa
     std::string_view identity, std::string_view value, std::int64_t utc_seconds, bool first) {
     CheckFact(player, kind, identity); CheckPayload(value);
     if (utc_seconds < 0) throw std::invalid_argument("Negative player fact event time");
-    connection.Exec("BEGIN IMMEDIATE"_sv);
+    connection.BeginWrite();
     // Preserve uninterpretable facts without copying the old payload for writes.
     auto& existing = connection.Query("SELECT format,typeof(value),length(value),updated FROM preferences "
         "WHERE uuid=? AND kind=? AND identity=?"_sv);
@@ -82,7 +82,7 @@ Values<PlayerFact> WriteFact(Connection& connection, std::string_view player, Fa
     BindText(query, 1, player); query.bind(2, static_cast<int>(kind)); BindText(query, 3, identity);
     BindBlob(query, 4, value); query.bind(5, utc_seconds); query.exec();
     auto result = ReadFact(connection, player, kind, identity);
-    connection.Exec("COMMIT"_sv);
+    connection.CommitWrite();
     result.result = Success();
     return result;
 }
@@ -94,9 +94,9 @@ YSM_PIMPL_DEFINITION(PlayerData)
 PlayerData::PlayerData() = default;
 PlayerData::~PlayerData() = default;
 std::pair<std::unique_ptr<PlayerData>, Result> PlayerData::Open(
-    const std::filesystem::path& root, const CancellationState& cancelled) {
+    const std::filesystem::path& root, const CancellationState& cancelled, SchemaCommitted schema_committed) {
     auto owner = std::unique_ptr<PlayerData>(new PlayerData());
-    auto [connection, result] = OpenState(root, kLayout, cancelled);
+    auto [connection, result] = OpenState(root, kLayout, cancelled, schema_committed);
     if (!connection) return {nullptr, result};
     owner->Pimpl().connection = std::move(connection);
     return {std::move(owner), result};

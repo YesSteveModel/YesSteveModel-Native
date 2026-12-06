@@ -1,12 +1,12 @@
 # JNI 基建
 
-[返回基建总览](../infrastructure_cn.md)
+[返回基建总览](../infrastructure.md)
 
 主要头文件：`<java/ref.h>`、`<java/class.h>`、`<java/string.h>`、`<java/array.h>`、`<java/buffer.h>`、`<java/opaque_ptr.h>`、`<java/entry.h>`。
 
 JNI 边界依赖 `ysm-java`。
 
-JNI 胶合遵循[Java 符号依赖原则](../development_guide_cn.md#java-符号依赖)。除 entry 声明、描述符和注册绑定外，native 不查找或调用 Java 类、字段、构造器和方法。JNI 自带的 string、array 和 direct buffer 操作可用于交付载体。
+JNI 胶合遵循[Java 符号依赖原则](../development_guide.md#java-符号依赖)。entry 声明、描述符和注册绑定使用 Java 符号。JNI 自带的 string、array 和 direct buffer 操作用于交付载体，存储提交点的同步回调见下文。
 
 ## 引用、字符串与 class
 
@@ -98,19 +98,23 @@ public final class NativeCopyExample {
 
 每个 create/share 必须对应一次 `DestroyOpaquePtr`。异步工作在 handle 销毁前调用 `AcquireOpaquePtr`；handle 不提供 `T` 的线程安全性。
 
-通用取消使用 [core 取消状态](cancellation_cn.md)。Java `NativeCancellation.borrow` 保护原 handle 的读取窗口；entry 在窗口内获取共享保留。关闭等待 Java 借用结束，不等待已经独立保留状态的 native 消费者。
+通用取消使用 [core 取消状态](cancellation.md)。Java `NativeCancellation.borrow` 保护原 handle 的读取窗口；entry 在窗口内获取共享保留。关闭等待 Java 借用结束，不等待已经独立保留状态的 native 消费者。
 
 `CastOpaquePtr<T>` 的结果是 `StatusOr<reference_wrapper<shared_ptr<T>>>`，用 `YSM_DECLARE_OR_RETURN` 解包后借用 handle 内的 shared pointer；显式拷贝或 `AcquireOpaquePtr<T>` 才取得独立副本。
 
+几何 bake 和缓存读取允许 Java 随结果传入 `Runnable`。Native 把全局引用保存在几何的共享 deleter 中，该回调只保留诊断归属和资源名。最后一份引用释放 backing 后，deleter 取得当前 JNI 线程的环境，执行回调并释放全局引用。渲染状态替换几何时，旧引用的释放发生在临界数组解除 pin 之后。
+
 ### 存储业务对象与结果
 
-`PlayerData`、`CatalogIndex` 和 `RemoteCacheIndex` 提供业务操作及完整值；公开声明不依赖 SQLite。Java owner 串行化同一对象的调用和关闭，native 私有实现拥有连接与复用语句。通用取消借用覆盖同步 entry；协调器恢复与释放使用独立的无取消上下文。
+`PlayerData`、`CacheCatalog` 和 `CacheRemote` 等存储能力提供业务操作及完整值，公开声明与 SQLite 隔离。Java owner 串行化同一对象的调用和关闭，native 私有实现拥有连接与复用语句。通用取消借用覆盖同步 entry。协调器恢复与释放使用独立的无取消上下文。
 
-无载荷终态与 usage 单值通过 `long[]` 交付。前四项为 outcome、稳定失败类别、真实提交事实与值数量；usage 命中时第五项为 UTC 秒。Native 在业务变更前建立终态数组。
+无载荷结果与 usage 单值通过 `long[]` 交付。前四项为业务结果、稳定失败类别、事务阶段和值数量。事务阶段的编码依次为 `0` 未提交、`1` 已提交、`2` 已回滚、`3` 未知。事务清理会保留已有的提交凭据。若提交报错且连接已退出事务，SQLite 的 autocommit 状态可能无法区分提交和回滚，此时返回未知。Usage 命中时第五项为 UTC 秒。Native 在业务变更前分配数组。
 
 打开操作与复杂完整值返回独立结果 handle。Native 在执行前建立结果 owner，尚未返回的 handle 由 RAII 回收。Java 立即采用 handle，读取结果头与具名业务字段，复制完整值后关闭结果。结果不保留活动 cursor，也不借用下次调用会覆盖的 scratch。
 
 打开结果先保留业务对象。`nTakeOwner` 只交付一次独立 typed handle；Java 构造失败通过 adoption 释放该 handle。关闭结果不会释放已经转交的业务 handle。提取失败、JNI fallback 和构造失败属于交付失败，不能证明写入未提交。SQLite 扩展码与原始诊断只进入 native 日志，不进入 Java 结果。
+
+打开入口借用 Java 传入的可空 `IntConsumer`。仅由实际创建方在 schema 提交后同步调用 `accept(int)`，参数为持久化角色码。之后才配置 journal mode 并返回打开结果。回调负责诊断，抛出的异常在 JNI 边界清除。Java 引用、方法句柄和 `JNIEnv` 的借用限于本次打开。
 
 ## Native entry 注册
 
@@ -129,4 +133,4 @@ YSM_JNI_ENTRY(
 - status 或异常由 entry 转为日志和 fallback，不会自动抛出 Java exception。
 - entry 由 registrar 收集，并在 `BindEntry` 阶段统一注册。
 
-设备分类同样通过 `NativeRuntime` 与 `YSM_JNI_ENTRY` 进入，不在配置类建立 native 旁路。其 `jlong` 输入为最大堆 byte 值，失败 fallback 由 Java 门面解释；Java 缓存一次结果。编码与默认责任唯一见[设备配置默认](../../../YesSteveModel/docs/architecture/implementation/native-runtime/overview.md#设备配置默认)。
+设备分类同样通过 `NativeRuntime` 与 `YSM_JNI_ENTRY` 进入，不在配置类建立 native 旁路。其 `jlong` 输入为最大堆 byte 值，失败 fallback 由 Java 门面解释；Java 缓存一次结果。

@@ -64,9 +64,9 @@ YLT_REFL(EventKeyFrame, data, start_tick);
 
 struct InstructionKeyFrame : public iguana::base_impl<InstructionKeyFrame> {
     InstructionKeyFrame() = default;
-    InstructionKeyFrame(::ysm::proto::common::Program a, float b)
+    InstructionKeyFrame(std::vector<::ysm::proto::common::Program> a, float b)
         : programs(std::move(a)), start_tick(b) {}
-    ::ysm::proto::common::Program programs;
+    std::vector<::ysm::proto::common::Program> programs;
     float start_tick;
 };
 YLT_REFL(InstructionKeyFrame, programs, start_tick);

@@ -25,10 +25,10 @@ absl::StatusOr<jlongArray> CompleteUsage(JNIEnv_* env, Function&& function) {
 
 }  // namespace
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nOpen(Ljava/lang/String;ZJ)J", (root, existing_only, cancelled), jlong{0}) {
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nOpen(Ljava/lang/String;ZJLjava/util/function/IntConsumer;)J", (root, existing_only, cancelled, schema_committed), jlong{0}) {
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
     YSM_DECLARE_OR_RETURN(path, PathInput(env, root));
-    return Complete(env, [&] { return storage::CacheRemote::Open(path, *token, existing_only); });
+    return Complete(env, [&] { return storage::CacheRemote::Open(path, *token, existing_only, SchemaObserver(env, schema_committed)); });
 }
 
 YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nLookupExact(JILjava/lang/String;J)J", (handle, kind, key, cancelled), jlong{0}) {

@@ -1,7 +1,7 @@
 import os
 from conan import ConanFile
 from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
-from conan.tools.files import apply_conandata_patches, collect_libs, copy
+from conan.tools.files import apply_conandata_patches, collect_libs, copy, save
 from conan.tools.scm import Git
 
 
@@ -11,6 +11,13 @@ class YsmDependencyBaseConan(ConanFile):
     package_type = "python-require"
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
+
+    def export(self):
+        if not getattr(self, "python_requires", None):
+            return
+        # The child RREV must change with the shared recipe to invalidate sources and binaries.
+        base = self.python_requires["ysm_dependency_base"].ref
+        save(self, os.path.join(self.export_folder, "ysm-base-revision.txt"), base.repr_notime() + "\n")
 
     @property
     def _recipe_data(self):

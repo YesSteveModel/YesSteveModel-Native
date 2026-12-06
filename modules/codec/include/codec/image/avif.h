@@ -13,8 +13,8 @@ struct AvifDecoder final {
                         BufferView dst) const;
 };
 
-absl::StatusOr<EncodeResult> AvifEncodeLossy(BufferViewR pixels, uint32_t width,
-                                             uint32_t height, BufferView dst,
-                                             size_t max_width,
-                                             size_t max_height);
+absl::StatusOr<EncodedImage> AvifEncodeLossy(BufferViewR pixels, uint32_t width,
+                                             uint32_t height,
+                                             uint32_t max_width,
+                                             uint32_t max_height);
 }  // namespace ysm::codec::image

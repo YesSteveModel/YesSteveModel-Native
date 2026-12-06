@@ -1,6 +1,6 @@
 # Bootstrap、Conan 与 CMake 构建系统
 
-本页记录当前构建系统的职责与配置流。日常构建命令及环境要求见[构建指南](build_cn.md)，依赖维护见[添加依赖与接入 mimalloc](dependencies_cn.md)。
+本页记录当前构建系统的职责与配置流。日常构建命令及环境要求见[构建指南](build.md)，依赖管理原则见[依赖管理方式](dependencies.md)，配方与补丁维护见[添加依赖与接入 mimalloc 细则](dependency-adding.md)。
 
 ## 设计目标
 
@@ -12,13 +12,13 @@
 | 统一依赖与项目代码的构建条件 | 所有目标侧依赖与项目代码使用相同工具链和共享构建参数，统一 runtime、标准库、ABI、异常/RTTI、PIC 与链接策略，最大程度降低 ABI 不匹配等疑难问题。包自身所需选项和经过隔离的 ISA 特化仍可不同；构建主机工具使用 build 上下文。 |
 | 支持 Git patch 深度定制 | 将 mimalloc 接入、上游构建修正及不需要功能的裁剪随依赖配方导出，使从源码重建可重复应用同一组改动。升级依赖时必须重新核验 patch、分配器所有权与受影响平台，承担相应维护成本。 |
 
-这些是设计目标，不等同于当前所有路径已经完全隔离或实现字节级可复现。native 模式仍依赖系统环境，Git tag 也不等同于不可变提交；实际缓存与源码选择行为见下文。新增平台的适配范围与验收见[非官方平台适配](platform-porting_cn.md)。
+这些是设计目标，不等同于当前所有路径已经完全隔离或实现字节级可复现。native 模式仍依赖系统环境，Git tag 也不等同于不可变提交；实际缓存与源码选择行为见下文。新增平台的适配范围与验收见[非官方平台适配](platform-porting.md)。
 
 ## 组织与职责
 
 | 层 | 入口 | 职责 |
 | --- | --- | --- |
-| Bootstrap | `bootstrap.cmd` / `bootstrap.sh` | 选择 Conan 缓存、工具链与 host/build profile；导出配方，启动依赖安装或项目构建。 |
+| Bootstrap | `bootstrap.cmd` / `bootstrap.sh` | 选择 Conan 缓存、工具链与 host/build profile，自动同步配方后启动依赖安装或项目构建。 |
 | 项目配方 | 根 `conanfile.py` | 声明直接依赖与测试依赖，生成主项目 CMake 配置，构建 `ysm-lib-jni`。 |
 | 依赖配方 | `third-party/<name>/conanfile.py`、`conandata.yml` | 声明包身份、源码、patch、依赖、上游构建选项与导出的 CMake target。 |
 | 公共配方 | `conan/base-recipe/conanfile.py` | 通过 `ysm_dependency_base/0.1@ysm/stable` 复用取源码、应用 patch、CMake 构建、打包与 target 元数据生成。特殊依赖可覆写对应阶段。 |
@@ -28,10 +28,9 @@
 
 ```mermaid
 flowchart TD
-    B[Bootstrap] --> S[setup：导出公共配方与依赖配方]
+    B[Bootstrap] --> S[同步当前工作树的公共配方与依赖配方]
     S --> C[Conan cache]
-    B --> R[build：项目 Conan 配方与 profiles]
-    C --> R
+    C --> R[Conan build 或 install 加载项目配方和 profiles]
     R --> D[依赖图：源码、patch、构建与打包]
     D --> G[CMakeDeps 与 CMakeToolchain]
     R --> G
@@ -44,9 +43,9 @@ flowchart TD
 
 ## Bootstrap 与 profile
 
-- `setup` 先导出公共配方，再扫描 `third-party` 的直接子目录导出依赖配方，统一使用 `@ysm/stable`；它不编译依赖。
+- `build`、`test` 和 `benchmark` 在解析依赖前运行一次 Conan 自定义命令 `ysm-sync`，包括 `build --deps-only`。脚本 `conan/recipe_cache_sync.py` 在 Conan 进程内执行。
 - `build <profile>` 默认执行 Release 的 `conan build`，由项目配方配置 CMake 并构建 `ysm-lib-jni`。`--debug` 切换 Debug；`--deps-only` 改为 `conan install`，成功生成主项目配置后才清理 Conan 依赖构建目录，不构建主项目。profile 探测、install 或清理失败均返回失败；install 失败时保留构建目录供排查。
-- Conan 默认使用仓库内 `conan/cache`；`--cache` 显式覆盖 `CONAN_HOME`。`setup` 和 `build` 必须使用同一缓存。
+- Conan 默认使用仓库内的 `conan/cache`，可用 `--cache` 选择其他缓存。并行构建各用独立的缓存。
 - 构建使用 `--no-remote --build=missing`：配方由本地缓存提供，缺失的二进制包从源码构建。Git 源码下载仍可能需要网络。
 
 | 模式 | Host profile：目标平台 | Build profile：运行构建工具的平台 |
@@ -54,7 +53,7 @@ flowchart TD
 | 不传 `--toolchain`，仅允许 `native` | 自动探测的 `default` + `conan/profile-override` | `default` |
 | 传 `--toolchain`，不允许 `native` | 工具链 `conan/<profile>` + `conan/profile-override` | 工具链内匹配构建主机的 profile；CMD 使用 `win-x64`，Shell 按 OS 选择。 |
 
-工具链模式由工具链目录提供 Conan、CMake、Ninja 及平台 profiles；`native` 模式使用 PATH 中的工具。CMD 的 `native` 路径额外指定静态 compiler runtime。完整工具链版本与目标环境由[官方构建环境](official-build-environment_cn.md)维护。
+工具链模式由工具链目录提供 Conan、CMake、Ninja 及平台 profiles；`native` 模式使用 PATH 中的工具。CMD 的 `native` 路径额外指定静态 compiler runtime。完整工具链版本与目标环境由[官方构建环境](official-build-environment.md)维护。
 
 主项目输出位于 `build/<profile>-<build-type>`，其中 build type 为小写；`generators` 子目录保存 Conan 生成的依赖配置、toolchain 与 presets。生成文件和 Conan cache 都是派生产物，配置变更应落在配方、profile 或 CMake 输入中。
 
@@ -70,7 +69,9 @@ flowchart TD
 
 ## 缓存与变更传播
 
-配方、`conandata.yml` 或导出的 patch 变化后重新执行 `setup`，再执行 `build`，使 Conan 使用新配方修订。当前 bootstrap 不显式创建或传入 lockfile；依赖版本在配方中声明，源码选择由各包的 `sources` 配置决定。
+同步命令先检查公共配方，再检查 `third-party` 下含 `conanfile.py` 的直接子目录，统一使用 `@ysm/stable`。它用工作树中的文件路径和内容计算目录指纹，并在 Conan home 的 `.ysm-recipe-sync.json` 中记录指纹与导出修订。只有指纹一致、记录的修订仍为缓存中的最新修订且配方文件存在时，才跳过导出。缺失或损坏的同步记录会触发全量导出。
+
+公共配方需要重新导出时，也会重导所有依赖配方。每个依赖配方将自己解析到的公共配方修订写入导出清单所覆盖的文件。公共配方变化会因此产生新的依赖配方修订，避免复用旧源码和二进制缓存。依赖版本在配方中声明，源码选择由各包的 `sources` 配置决定。当前 bootstrap 不显式创建或传入 lockfile。
 
 公共配方对非纯头文件包将 `user.ysm:rev` 和 `user.toolchain:rev` 纳入 package ID。修改共享 hook 或 profile 中影响二进制的设置时，应更新 `user.ysm:rev`；工具链变化由工具链修订号区分，避免 `--build=missing` 复用旧配置的包。纯头文件包清空 package ID 设置，不使用这两个修订号。
 

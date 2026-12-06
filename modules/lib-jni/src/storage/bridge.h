@@ -65,6 +65,16 @@ std::uint64_t Id(jlong value);
 std::optional<std::uint64_t> After(jboolean present, jlong value);
 std::array<jlong, 4> Header(storage::Result result, std::size_t count = 0);
 
+class SchemaObserver {
+public:
+    SchemaObserver(JNIEnv_* env, jobject observer) noexcept;
+    void operator()(int role) const noexcept;
+private:
+    JNIEnv_* env_;
+    jobject observer_;
+    jmethodID accept_ = nullptr;
+};
+
 // Allocate both the result backing and its opaque handle before any business
 // effect. Until the primitive handle returns, this guard owns all cleanup.
 template <typename Function>

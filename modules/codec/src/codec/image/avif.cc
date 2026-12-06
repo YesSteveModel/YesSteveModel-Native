@@ -8,50 +8,71 @@
 
 namespace ysm::codec::image {
 namespace {
-constexpr BufferFixed<4> kFtypBoxType{0x66, 0x74, 0x79, 0x70};
-constexpr BufferFixed<4> kAvifBrand{0x61, 0x76, 0x69, 0x66};
-constexpr BufferFixed<4> kAvisBrand{0x61, 0x76, 0x69, 0x73};
+absl::Status AvifStatus(avifResult result) {
+    switch (result) {
+        case AVIF_RESULT_OK:
+            return OkStatus();
+        case AVIF_RESULT_OUT_OF_MEMORY:
+            return absl::ResourceExhaustedError(avifResultToString(result));
+        case AVIF_RESULT_INVALID_FTYP:
+        case AVIF_RESULT_NO_CONTENT:
+        case AVIF_RESULT_UNSUPPORTED_DEPTH:
+        case AVIF_RESULT_BMFF_PARSE_FAILED:
+        case AVIF_RESULT_MISSING_IMAGE_ITEM:
+        case AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH:
+        case AVIF_RESULT_ISPE_SIZE_MISMATCH:
+        case AVIF_RESULT_INVALID_IMAGE_GRID:
+        case AVIF_RESULT_TRUNCATED_DATA:
+            return absl::DataLossError(avifResultToString(result));
+        default:
+            // Decoder backend errors can lose their allocation or setup cause.
+            return absl::InternalError(avifResultToString(result));
+    }
+}
 }  // namespace
 
 bool AvifDecoder::Is(BufferViewR img) const {
-    return img.size() > 16 && Cmp(img.subspan(4, 4), kFtypBoxType) &&
-           (Cmp(img.subspan(8, 4), kAvifBrand) ||
-            Cmp(img.subspan(8, 4), kAvisBrand));
+    const avifROData data{img.data(), img.size()};
+    return avifPeekCompatibleFileType(&data) == AVIF_TRUE;
 }
 
 absl::StatusOr<ImageInfo> AvifDecoder::Probe(BufferViewR img) const {
     ::avif::DecoderPtr decoder(avifDecoderCreate());
+    YSM_ASSERT(decoder, absl::ResourceExhaustedError(
+                            "AVIF decoder allocation failed."sv));
 
     decoder->ignoreExif = AVIF_TRUE;
     decoder->ignoreXMP = AVIF_TRUE;
 
-    YSM_ASSERT(avifDecoderSetIOMemory(decoder.get(), img.data(), img.size()) ==
-                   AVIF_RESULT_OK,
-               absl::ResourceExhaustedError("OOM"sv));
-    YSM_ASSERT(avifDecoderParse(decoder.get()) == AVIF_RESULT_OK &&
-                   decoder->image->width > 0 && decoder->image->height > 0,
-               DataCorruption());
+    YSM_RETURN_IF_ERROR(AvifStatus(
+        avifDecoderSetIOMemory(decoder.get(), img.data(), img.size())));
+    YSM_RETURN_IF_ERROR(AvifStatus(avifDecoderParse(decoder.get())));
 
     return ImageInfo{decoder->image->width, decoder->image->height,
                      ImageFormat::kAvif,
-                     static_cast<uint32_t>(decoder->imageCount)};
+                     static_cast<uint32_t>(decoder->imageCount),
+                     decoder->imageSequenceTrackPresent == AVIF_TRUE};
 }
 
 absl::Status AvifDecoder::Decode(BufferViewR img, const ImageInfo& info,
                                  BufferView dst) const {
     ::avif::ImagePtr yuv_image(avifImageCreateEmpty());
+    YSM_ASSERT(yuv_image, absl::ResourceExhaustedError(
+                              "AVIF image allocation failed."sv));
     {
         ::avif::DecoderPtr decoder(avifDecoderCreate());
+        YSM_ASSERT(decoder, absl::ResourceExhaustedError(
+                                "AVIF decoder allocation failed."sv));
         decoder->codecChoice = avifCodecChoice::AVIF_CODEC_CHOICE_DAV1D;
         decoder->ignoreExif = AVIF_TRUE;
         decoder->ignoreXMP = AVIF_TRUE;
         decoder->maxThreads = 1;
 
-        YSM_ASSERT(
-            avifDecoderReadMemory(decoder.get(), yuv_image.get(), img.data(),
-                                  img.size()) == AVIF_RESULT_OK,
-            DataCorruption());
+        YSM_RETURN_IF_ERROR(AvifStatus(avifDecoderReadMemory(
+            decoder.get(), yuv_image.get(), img.data(), img.size())));
     }
+    YSM_ASSERT(yuv_image->width == info.width && yuv_image->height == info.height,
+               absl::InvalidArgumentError("AVIF destination dimensions differ."sv));
 
     avifRGBImage rgb_image{};
     rgb_image.format = avifRGBFormat::AVIF_RGB_FORMAT_RGBA;
@@ -64,18 +85,17 @@ absl::Status AvifDecoder::Decode(BufferViewR img, const ImageInfo& info,
     rgb_image.pixels = dst.data();
     rgb_image.maxThreads = 1;
 
-    YSM_ASSERT(avifImageYUVToRGB(yuv_image.get(), &rgb_image) == AVIF_RESULT_OK,
-               DataCorruption());
-
-    return OkStatus();
+    return AvifStatus(avifImageYUVToRGB(yuv_image.get(), &rgb_image));
 }
 
-absl::StatusOr<EncodeResult> AvifEncodeLossy(BufferViewR pixels, uint32_t width,
-                                             uint32_t height, BufferView dst,
-                                             size_t max_width,
-                                             size_t max_height) {
+absl::StatusOr<EncodedImage> AvifEncodeLossy(BufferViewR pixels, uint32_t width,
+                                             uint32_t height,
+                                             uint32_t max_width,
+                                             uint32_t max_height) {
     std::unique_ptr<avifImage, absl::FunctionRef<void(avifImage*)>> yuv_image(
         avifImageCreateEmpty(), avifImageDestroy);
+    YSM_ASSERT(yuv_image != nullptr,
+               absl::ResourceExhaustedError("AVIF image allocation failed"sv));
     yuv_image->width = width;
     yuv_image->height = height;
     yuv_image->depth = 8;
@@ -118,6 +138,8 @@ absl::StatusOr<EncodeResult> AvifEncodeLossy(BufferViewR pixels, uint32_t width,
     auto output_guard = ScopeGuard([&] { avifRWDataFree(&output); });
     {
         ::avif::EncoderPtr encoder(avifEncoderCreate());
+        YSM_ASSERT(encoder != nullptr, absl::ResourceExhaustedError(
+                                           "AVIF encoder allocation failed"sv));
         encoder->autoTiling = AVIF_TRUE;
         encoder->codecChoice = avifCodecChoice::AVIF_CODEC_CHOICE_SVT;
         encoder->quality = 75;
@@ -129,12 +151,8 @@ absl::StatusOr<EncodeResult> AvifEncodeLossy(BufferViewR pixels, uint32_t width,
                    absl::InternalError("Error encoding avif"sv));
     }
 
-    YSM_ASSERT(output.size <= dst.size(),
-               absl::ResourceExhaustedError("Encoded image too large"sv));
-
-    Copy(BufferView{output.data, output.size}, dst);
-    return EncodeResult{
+    return EncodedImage{
         ImageInfo{yuv_image->width, yuv_image->height, ImageFormat::kAvif, 1},
-        output.size};
+        BufferManaged(BufferViewR{output.data, output.size})};
 }
 }  // namespace ysm::codec::image

@@ -14,9 +14,8 @@ struct ZtxDecoder final {
                         BufferView dst) const;
 };
 
-absl::StatusOr<EncodeResult> ZtxEncodeLossless(BufferViewR pixels,
+absl::StatusOr<EncodedImage> ZtxEncodeLossless(BufferViewR pixels,
                                                uint32_t width, uint32_t height,
-                                               BufferView dst,
                                                uint32_t max_width,
                                                uint32_t max_height);
 }  // namespace ysm::codec::image

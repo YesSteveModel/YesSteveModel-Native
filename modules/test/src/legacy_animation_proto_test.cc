@@ -8,6 +8,7 @@
 #include <ylt/struct_pb.hpp>
 
 #include "proto/asset/model/data/animation.proto.h"
+#include "proto/asset/model/data/animation_controller.proto.h"
 #include "proto/asset/model/data/geo_model.proto.h"
 
 namespace ysm::test {
@@ -101,6 +102,40 @@ TEST(LegacyAnimationProtoTest, PreservesProgramPayloadOneofTags) {
     ASSERT_EQ(parsed_bytecode.payload.index(), 0);
     EXPECT_EQ(std::get<0>(parsed_bytecode.payload),
               std::string_view("\x00\xFF", 2));
+}
+
+TEST(LegacyAnimationProtoTest, PreservesInstructionProgramFieldNumbers) {
+    const common_proto::Program source{0, std::string{"a"}};
+    const common_proto::Program empty_source{0, std::string{}};
+    const auto single_frame_wire = "\x0A\x03\x1A\x01" "a"sv;
+    animation_proto::InstructionKeyFrame old_frame{};
+    ASSERT_NO_THROW(old_frame.from_pb(single_frame_wire));
+    ASSERT_EQ(old_frame.programs.size(), 1);
+    EXPECT_EQ(std::get<1>(old_frame.programs.front().payload), "a");
+
+    const animation_proto::InstructionKeyFrame frame{{source, empty_source},
+                                                     0.0F};
+    std::string encoded;
+    struct_pb::to_pb(frame, encoded);
+    EXPECT_EQ("\x0A\x03\x1A\x01" "a\x0A\x02\x1A\x00"sv, encoded);
+
+    const auto single_state_wire =
+        "\x22\x03\x1A\x01" "a\x2A\x03\x1A\x01" "a"sv;
+    animation_proto::State old_state{};
+    ASSERT_NO_THROW(old_state.from_pb(single_state_wire));
+    ASSERT_EQ(old_state.on_entry.size(), 1);
+    ASSERT_EQ(old_state.on_exit.size(), 1);
+    EXPECT_EQ(std::get<1>(old_state.on_entry.front().payload), "a");
+    EXPECT_EQ(std::get<1>(old_state.on_exit.front().payload), "a");
+
+    animation_proto::State state{};
+    state.on_entry = {source, empty_source};
+    state.on_exit = {empty_source, source};
+    encoded.clear();
+    struct_pb::to_pb(state, encoded);
+    EXPECT_EQ("\x22\x03\x1A\x01" "a\x22\x02\x1A\x00"
+              "\x2A\x02\x1A\x00\x2A\x03\x1A\x01" "a"sv,
+              encoded);
 }
 
 TEST(LegacyAnimationProtoTest, PreservesStructuredCubesBytesWire) {

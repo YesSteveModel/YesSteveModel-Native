@@ -52,7 +52,7 @@ Result PublishCacheFile(Connection& connection, ArtifactKind kind, std::string_v
     auto& query = connection.Query("INSERT INTO exact(kind,key,file_id,instance,value) VALUES(?,?,?,?,?) "
         "ON CONFLICT(kind,key) DO UPDATE SET file_id=excluded.file_id,instance=excluded.instance,value=excluded.value"_sv);
     query.bind(1, static_cast<int>(kind)); BindText(query, 2, key); BindLocation(query, 3, file.location);
-    BindBlob(query, 5, file.metadata); query.exec();
+    BindBlob(query, 5, file.metadata); connection.Write(query);
     return Success();
 }
 

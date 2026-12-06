@@ -24,7 +24,7 @@ YLT_REFL(TexturesEntry, key, value);
 
 struct RenderTarget : public iguana::base_impl<RenderTarget>  {
 	RenderTarget() = default;
-	RenderTarget(std::string a, RenderTargetKind b, std::vector<std::string>c, uint32_t d, std::vector<TexturesEntry>e, ::ysm::proto::manifest::info::ModelSettings f, ::ysm::proto::manifest::info::ModelStats g) : target_id(std::move(a)), kind(b), match(std::move(c)), blob_id(d), textures(std::move(e)), settings(f), stats(g) {}
+	RenderTarget(std::string a, RenderTargetKind b, std::vector<std::string>c, uint32_t d, std::vector<TexturesEntry>e, ::ysm::proto::manifest::info::ModelSettings f, ::ysm::proto::manifest::info::ModelStats g, std::vector<std::string>h) : target_id(std::move(a)), kind(b), match(std::move(c)), blob_id(d), textures(std::move(e)), settings(f), stats(g), roaming_fields(std::move(h)) {}
 	std::string target_id;
 	RenderTargetKind kind;
 	std::vector<std::string>match;
@@ -32,7 +32,8 @@ struct RenderTarget : public iguana::base_impl<RenderTarget>  {
 	std::vector<TexturesEntry>textures;
 	::ysm::proto::manifest::info::ModelSettings settings;
 	::ysm::proto::manifest::info::ModelStats stats;
+	std::vector<std::string>roaming_fields;
 };
-YLT_REFL(RenderTarget, target_id, kind, match, blob_id, textures, settings, stats);
+YLT_REFL(RenderTarget, target_id, kind, match, blob_id, textures, settings, stats, roaming_fields);
 
 }

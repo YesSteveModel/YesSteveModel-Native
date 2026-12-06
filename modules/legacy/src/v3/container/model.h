@@ -328,9 +328,6 @@ struct LanguageFile {
 struct LegacySound {
     BufferManaged bytes;
     SoundEncoding encoding{SoundEncoding::kVorbis};
-    std::uint32_t channels{};
-    std::uint32_t sample_rate{};
-    std::uint64_t samples{};
 };
 
 struct CommonAssets {

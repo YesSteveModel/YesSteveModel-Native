@@ -1,50 +1,39 @@
-#include <bitpack.h>
+#include <array>
+
 #include <codec/image.h>
-#include <enum.h>
 #include <java/buffer.h>
 #include <java/entry.h>
 #include <log.h>
 
 namespace ysm::lib::image {
-namespace {
-YSM_BIT_PACK(PackedEncodeResult, jlong,
-             YSM_BIT_FIELD(size, uint32_t, 28),
-             YSM_BIT_FIELD(format, codec::ImageFormat, 4),
-             YSM_BIT_FIELD(height, uint16_t, 16),
-             YSM_BIT_FIELD(width, uint16_t, 16));
-}  // namespace
-
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/image/ImageEncoder;nEncode(JIIJJZII)J",
-    (pixels, width, height, dst, dst_size, lossless, max_width, max_height)) {
-    YSM_ASSERT(width > 0 && height > 0,
-               absl::InvalidArgumentError("Invalid image size"sv));
-    YSM_ASSERT(dst != 0 && dst_size > 0,
-               absl::InvalidArgumentError("Invalid output buf"sv));
+    "Lcom/elfmcys/ysm/natives/image/ImageEncoder;nEncode(JIIJZII[I)Ljava/nio/"
+    "ByteBuffer;",
+    (pixels, width, height, available, lossless, max_width, max_height, info)) {
+    YSM_ASSERT(pixels != 0 && width > 0 && height > 0 && available >= 0,
+               absl::InvalidArgumentError("Invalid image input"sv));
+    const auto required = static_cast<uint64_t>(width) * height * 4;
+    YSM_ASSERT(required <= static_cast<uint64_t>(available),
+               absl::InvalidArgumentError("Input pixel buffer too small"sv));
+    YSM_ASSERT(lossless || (max_height > 0 && max_width > 0),
+               absl::InvalidArgumentError("Invalid image max size"sv));
     BufferViewR in_pixels{reinterpret_cast<const Byte*>(pixels),
-                          static_cast<size_t>(width * height * 4)};
-    BufferView out_buf{reinterpret_cast<Byte*>(dst),
-                       static_cast<size_t>(dst_size)};
-
-    codec::EncodeResult result;
-    if (lossless) {
-        YSM_ASSIGN_OR_RETURN(
-            result,
-            codec::ImageEncodeLossless(in_pixels, width, height, out_buf));
-    } else {
-        YSM_ASSERT(max_height > 0 && max_width > 0,
-                   absl::InvalidArgumentError("Invalid image max size"sv));
-        YSM_ASSIGN_OR_RETURN(
-            result, codec::ImageEncodeLossy(in_pixels, width, height, out_buf,
-                                             max_width, max_height));
-    }
+                          static_cast<size_t>(required)};
+    YSM_DECLARE_OR_RETURN(
+        encoded, lossless ? codec::ImageEncodeLossless(in_pixels, width, height)
+                          : codec::ImageEncodeLossy(in_pixels, width, height,
+                                                    max_width, max_height));
+    const auto& image = encoded.info;
     YSM_LOG_DEBUG(
         "Encoded image: lossless={}, source={}x{}, result={}x{}, "
         "format={}, output={} bytes",
-        lossless == JNI_TRUE, width, height, result.info.width,
-        result.info.height, static_cast<int>(result.info.format),
-        result.size);
-    return PackedEncodeResult::pack(result.size, result.info.format,
-                                    result.info.height, result.info.width);
+        lossless == JNI_TRUE, width, height, image.width, image.height,
+        static_cast<int>(image.format), encoded.bytes.size());
+    const std::array<jint, 3> metadata{static_cast<jint>(image.width),
+                                       static_cast<jint>(image.height),
+                                       static_cast<jint>(image.format)};
+    YSM_RETURN_IF_ERROR(java::WriteIntArray<true>(env, info, metadata));
+    return java::TryMoveToOutput(env, std::move(encoded.bytes),
+                                 java::BufferType::kDirect);
 }
 }  // namespace ysm::lib::image

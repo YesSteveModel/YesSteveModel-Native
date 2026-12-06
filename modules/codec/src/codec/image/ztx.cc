@@ -12,6 +12,7 @@
 namespace ysm::codec::image {
 namespace {
 constexpr BufferFixed<4> kHeader{'z', 't', 'x', '1'};
+constexpr size_t kHeaderSize = 12;
 constexpr int kZstdLevel = 16;
 
 struct ImageSize {
@@ -53,24 +54,25 @@ bool ZtxDecoder::Is(BufferViewR img) const {
 }
 
 absl::StatusOr<ImageInfo> ZtxDecoder::Probe(BufferViewR img) const {
-    YSM_ASSERT(img.size() > 12, DataCorruption());
+    YSM_ASSERT(img.size() > kHeaderSize, DataCorruption());
     return ImageInfo{BufScalar<uint32_t>(img.subspan(4, 4)),
                      BufScalar<uint32_t>(img.subspan(8, 4)), ImageFormat::kZtx,
                      1};
 }
 
-absl::Status ZtxDecoder::Decode(BufferViewR img, const ImageInfo& info,
+absl::Status ZtxDecoder::Decode(BufferViewR img, const ImageInfo&,
                                 BufferView dst) const {
-    auto pixel_size = info.width * info.height;
-    YSM_ASSERT(dst.size() >= pixel_size,
-               absl::ResourceExhaustedError("Dst buffer to small"sv));
-    YSM_RETURN_IF_ERROR(ZstdDecompress(img.subspan(12), dst));
+    YSM_ASSERT(img.size() > kHeaderSize, DataCorruption());
+    YSM_DECLARE_OR_RETURN(size, ZstdDecompress(img.subspan(kHeaderSize), dst));
+    YSM_ASSERT(size == dst.size(), DataCorruption());
     return OkStatus();
 }
 
-absl::StatusOr<EncodeResult> ZtxEncodeLossless(
-    BufferViewR pixels, uint32_t in_width, uint32_t in_height, BufferView dst,
-    uint32_t max_width, uint32_t max_height) {
+absl::StatusOr<EncodedImage> ZtxEncodeLossless(BufferViewR pixels,
+                                               uint32_t in_width,
+                                               uint32_t in_height,
+                                               uint32_t max_width,
+                                               uint32_t max_height) {
     YSM_DECLARE_OR_RETURN(input_size, RgbaByteSize(in_width, in_height));
     YSM_ASSERT(pixels.size() >= input_size,
                absl::InvalidArgumentError("Input pixel buffer too small."sv));
@@ -98,14 +100,19 @@ absl::StatusOr<EncodeResult> ZtxEncodeLossless(
         input_pixels = scaled_pixels;
     }
 
-    auto buf = dst;
+    YSM_DECLARE_OR_RETURN(bound, ZstdGetCompressMaxSize(input_pixels.size()));
+    BufferManaged output(
+        kHeaderSize + std::min(bound, BufferManaged::kMaxSize - kHeaderSize));
+    BufferView buf = output;
     Copy(kHeader, Consume(buf, 4_B));
     Copy(ScalarBuf(image_size.width), Consume(buf, 4_B));
     Copy(ScalarBuf(image_size.height), Consume(buf, 4_B));
     YSM_DECLARE_OR_RETURN(compress_size,
                           ZstdCompress(input_pixels, buf, kZstdLevel));
-    return EncodeResult{
+    output.resize(kHeaderSize + compress_size);
+    output.shrink_to_fit();
+    return EncodedImage{
         ImageInfo{image_size.width, image_size.height, ImageFormat::kZtx, 1},
-        12 + compress_size};
+        std::move(output)};
 }
 }  // namespace ysm::codec::image

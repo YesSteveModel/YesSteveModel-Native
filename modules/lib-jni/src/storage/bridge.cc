@@ -50,7 +50,21 @@ std::optional<std::uint64_t> After(jboolean present, jlong value) {
 
 std::array<jlong, 4> Header(storage::Result result, std::size_t count) {
     return {static_cast<jlong>(result.outcome), static_cast<jlong>(result.failure),
-        static_cast<jlong>(result.committed), static_cast<jlong>(count)};
+        static_cast<jlong>(result.transaction), static_cast<jlong>(count)};
+}
+
+SchemaObserver::SchemaObserver(JNIEnv_* env, jobject observer) noexcept : env_(env), observer_(observer) {
+    if (!observer_) return;
+    auto type = java::LocalRef(env_, env_->GetObjectClass(observer_));
+    if (type) accept_ = env_->GetMethodID(type.get(), "accept", "(I)V");
+    if (env_->ExceptionCheck()) env_->ExceptionClear();
+}
+
+void SchemaObserver::operator()(int role) const noexcept {
+    if (!accept_) return;
+    env_->CallVoidMethod(observer_, accept_, static_cast<jint>(role));
+    // Logging failure cannot reject a committed schema or prevent connection setup.
+    if (env_->ExceptionCheck()) env_->ExceptionClear();
 }
 
 }  // namespace ysm::lib::storage_bridge

@@ -42,7 +42,8 @@ class BakeIndex final {
 public:
     // Read-only mode never creates a missing database, schema, WAL or partition.
     static std::pair<std::unique_ptr<BakeIndex>, Result> Open(
-        const std::filesystem::path& root, bool read_only, const CancellationState& cancelled);
+        const std::filesystem::path& root, bool read_only, const CancellationState& cancelled,
+        SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~BakeIndex();
     Values<CacheFile> LookupExact(const BakeKey& key, const CancellationState& cancelled);
     Values<bool> HasPartition(const BakePartition& partition, const CancellationState& cancelled);

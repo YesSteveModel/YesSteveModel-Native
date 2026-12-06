@@ -8,6 +8,11 @@ namespace {
 struct FakeJni {
     JNIEnv_ env{};
     JNINativeInterface_ functions{};
+    JavaVM_ vm{};
+    JNIInvokeInterface_ vm_functions{};
+    JNIEnv_* release_env = &env;
+    int release_callbacks = 0;
+    int deleted_globals = 0;
     bool pending = false;
     bool fail_mapping = false;
     bool null_output = false;
@@ -19,6 +24,24 @@ struct FakeJni {
 
     FakeJni() {
         env.functions = &functions;
+        vm.functions = &vm_functions;
+        vm_functions.GetEnv = [](JavaVM* vm, void** out, jint) -> jint {
+            auto* self = reinterpret_cast<FakeJni*>(reinterpret_cast<char*>(vm) - offsetof(FakeJni, vm));
+            *out = self->release_env;
+            return JNI_OK;
+        };
+        functions.GetJavaVM = [](JNIEnv_* env, JavaVM** out) -> jint {
+            *out = &Self(env).vm;
+            return JNI_OK;
+        };
+        functions.GetObjectClass = [](JNIEnv_*, jobject) -> jclass { return reinterpret_cast<jclass>(1); };
+        functions.GetMethodID = [](JNIEnv_*, jclass, const char*, const char*) -> jmethodID {
+            return reinterpret_cast<jmethodID>(1);
+        };
+        functions.NewGlobalRef = [](JNIEnv_*, jobject ref) -> jobject { return ref; };
+        functions.DeleteGlobalRef = [](JNIEnv_* env, jobject) { ++Self(env).deleted_globals; };
+        functions.ExceptionOccurred = [](JNIEnv_*) -> jthrowable { return nullptr; };
+        functions.CallVoidMethodV = [](JNIEnv_* env, jobject, jmethodID, va_list) { ++Self(env).release_callbacks; };
         functions.ExceptionCheck = [](JNIEnv_* env) -> jboolean {
             return Self(env).pending;
         };
@@ -66,6 +89,20 @@ TEST(BakedModelJniTest, TransfersHandleOnlyAfterCompleteMapping) {
               (std::vector<uint16_t>{1, 0}));
     java::DestroyOpaquePtr(*handle);
     EXPECT_EQ(acquired->use_count(), 1);
+}
+
+TEST(BakedModelJniTest, ReportsReleaseOnlyAfterLastNativeStateReference) {
+    FakeJni jni;
+    auto handle = lib::bake::DeliverModel(
+        &jni.env, Model(), reinterpret_cast<jshortArray>(1), reinterpret_cast<jobject>(1));
+    ASSERT_TRUE(handle.ok()) << handle.status();
+    auto retained = java::AcquireOpaquePtr<gfx::bake::BakedModel>(*handle);
+    ASSERT_TRUE(retained.ok());
+    java::DestroyOpaquePtr(*handle);
+    EXPECT_EQ(jni.release_callbacks, 0);
+    retained->reset();
+    EXPECT_EQ(jni.release_callbacks, 1);
+    EXPECT_EQ(jni.deleted_globals, 1);
 }
 
 TEST(BakedModelJniTest, RejectsPendingExceptionBeforeAndAfterMapping) {

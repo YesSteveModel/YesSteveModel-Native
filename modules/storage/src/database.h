@@ -82,7 +82,8 @@ void CheckTable(SQLite::Database& db, std::string_view table, std::initializer_l
     bool exact = false);
 
 std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& path,
-    const Layout& layout, Wait& wait, bool read_only = false, bool existing_only = false);
+    const Layout& layout, Wait& wait, SchemaCommitted schema_committed,
+    bool read_only = false, bool existing_only = false);
 
 template <typename T>
 T Failed(Result failure) {
@@ -100,6 +101,10 @@ public:
     Connection(std::unique_ptr<SQLite::Database> db, std::filesystem::path path);
     SQLite::Statement& Query(std::string_view sql);
     void Exec(std::string_view sql);
+    void BeginWrite();
+    void CommitWrite();
+    void Write(SQLite::Statement& statement);
+    bool WriteReturningOne(SQLite::Statement& statement, std::string_view multiple_rows);
 
     template <typename Function>
     auto Run(const CancellationState& cancelled, Function&& function,
@@ -124,29 +129,31 @@ public:
                 output = Failed<T>(Error(Failure::kInternal, exception.what(), 0, failure_log));
             }
         }
-        const auto clean = Clean(failure_log);
+        const auto [clean, transaction] = Clean(failure_log);
         if (!clean || !location_valid) {
             if (!clean) {
-                const auto committed = Header(output).committed;
                 output = Failed<T>(Error(Failure::kInternal, "Business object could not recover execution state"_sv, 0,
                     failure_log));
-                Header(output).committed = committed;
             }
             statements_.clear();
             db_.reset();
         }
+        Header(output).transaction = transaction;
         return output;
     }
 private:
-    bool Clean(FailureLog failure_log);
+    enum class WriteState { kNone, kActive, kCommitting, kImplicit, kCommitted };
+    std::pair<bool, TransactionPhase> Clean(FailureLog failure_log);
 
     std::unique_ptr<SQLite::Database> db_;
     std::filesystem::path path_;
     absl::flat_hash_map<std::string_view, std::unique_ptr<SQLite::Statement>> statements_;
+    WriteState write_state_ = WriteState::kNone;
 };
 
 std::pair<std::unique_ptr<Connection>, Result> OpenState(
     const std::filesystem::path& root, const Layout& layout, const CancellationState& cancelled,
+    SchemaCommitted schema_committed,
     bool read_only = false, bool existing_only = false);
 
 }  // namespace ysm::storage::detail

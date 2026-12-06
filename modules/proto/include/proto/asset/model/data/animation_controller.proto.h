@@ -46,8 +46,8 @@ struct State : public iguana::base_impl<State> {
     State() = default;
     State(std::string a, std::vector<AnimationReference> b,
           std::vector<Transition> c,
-          std::optional<::ysm::proto::common::Program> d,
-          std::optional<::ysm::proto::common::Program> e,
+          std::vector<::ysm::proto::common::Program> d,
+          std::vector<::ysm::proto::common::Program> e,
           std::optional<BlendTransition> f, std::vector<std::string> g)
         : name(std::move(a)), animations(std::move(b)),
           transitions(std::move(c)), on_entry(std::move(d)),
@@ -56,8 +56,8 @@ struct State : public iguana::base_impl<State> {
     std::string name;
     std::vector<AnimationReference> animations;
     std::vector<Transition> transitions;
-    std::optional<::ysm::proto::common::Program> on_entry;
-    std::optional<::ysm::proto::common::Program> on_exit;
+    std::vector<::ysm::proto::common::Program> on_entry;
+    std::vector<::ysm::proto::common::Program> on_exit;
     std::optional<BlendTransition> blend_transition;
     std::vector<std::string> sound_effects;
 };

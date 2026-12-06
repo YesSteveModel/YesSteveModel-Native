@@ -15,7 +15,6 @@ constexpr std::size_t kHeaderSize = 60;
 constexpr std::size_t kPayloadPrefixSize = 40;
 constexpr std::size_t kMaxDescriptorSize = 256 * 1024 * 1024;
 static_assert(kMaxDescriptorSize <= BufferManaged::kMaxSize);
-constexpr std::size_t kMaxPayloadCount = 32'766;
 constexpr std::uint64_t kMaxSourceSize = 69'206'016;
 constexpr std::uint32_t kMaxImageDimension = 4096;
 
@@ -69,24 +68,10 @@ bool IsValidUtf8(std::string_view value) noexcept {
     return true;
 }
 
-bool UnsignedUtf8Less(std::string_view lhs, std::string_view rhs) noexcept {
-    return std::lexicographical_compare(
-        lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
-        [](char left, char right) {
-            return static_cast<unsigned char>(left) <
-                   static_cast<unsigned char>(right);
-        });
-}
-
 bool IsImageEncoding(PayloadEncoding encoding) noexcept {
     return (encoding >= PayloadEncoding::kPng &&
             encoding <= PayloadEncoding::kAvif) ||
            encoding == PayloadEncoding::kZtx;
-}
-
-bool IsSoundEncoding(PayloadEncoding encoding) noexcept {
-    return encoding == PayloadEncoding::kOggVorbis ||
-           encoding == PayloadEncoding::kOggOpus;
 }
 
 absl::Status ValidatePayload(const Payload& payload) {
@@ -96,21 +81,21 @@ absl::Status ValidatePayload(const Payload& payload) {
         case PayloadKind::kManifest:
             YSM_ASSERT(payload.encoding == PayloadEncoding::kDirect &&
                            payload.logical_id == 0 && payload.name.empty() &&
-                           !payload.image && !payload.sound,
+                           !payload.image,
                        absl::InvalidArgumentError(
                            "Invalid Manifest payload metadata"));
             return absl::OkStatus();
         case PayloadKind::kStringData:
             YSM_ASSERT(payload.encoding == PayloadEncoding::kDirect &&
                            payload.logical_id != 0 && payload.name.empty() &&
-                           !payload.image && !payload.sound,
+                           !payload.image,
                        absl::InvalidArgumentError(
                            "Invalid StringData payload metadata"));
             return absl::OkStatus();
         case PayloadKind::kModelData:
             YSM_ASSERT(payload.encoding == PayloadEncoding::kDirect &&
                            payload.logical_id != 0 && !payload.name.empty() &&
-                           !payload.image && !payload.sound,
+                           !payload.image,
                        absl::InvalidArgumentError(
                            "Invalid ModelData payload metadata"));
             return absl::OkStatus();
@@ -121,7 +106,7 @@ absl::Status ValidatePayload(const Payload& payload) {
                     payload.image->width != 0 && payload.image->height != 0 &&
                     payload.image->width <= kMaxImageDimension &&
                     payload.image->height <= kMaxImageDimension &&
-                    payload.image->frame_count == 1 && !payload.sound,
+                    payload.image->frame_count == 1,
                 absl::InvalidArgumentError("Invalid image payload metadata"));
             if (payload.kind == PayloadKind::kBlobImage) {
                 YSM_ASSERT(
@@ -135,15 +120,12 @@ absl::Status ValidatePayload(const Payload& payload) {
                     absl::InvalidArgumentError("Invalid named image identity"));
             }
             return absl::OkStatus();
-        case PayloadKind::kSoundStream:
+        case PayloadKind::kSoundChunk:
             YSM_ASSERT(
-                IsSoundEncoding(payload.encoding) && payload.logical_id != 0 &&
-                    !payload.name.empty() && !payload.image && payload.sound &&
-                    (payload.sound->channels == 1 ||
-                     payload.sound->channels == 2) &&
-                    payload.sound->sample_rate != 0 &&
-                    payload.sound->frames != 0,
-                absl::InvalidArgumentError("Invalid sound stream metadata"));
+                payload.encoding == PayloadEncoding::kDirect &&
+                    payload.logical_id != 0 && payload.name.empty() &&
+                    !payload.image && !payload.bytes.empty(),
+                absl::InvalidArgumentError("Invalid sound chunk metadata"));
             return absl::OkStatus();
     }
     return absl::InvalidArgumentError("Unknown payload kind");
@@ -158,10 +140,7 @@ absl::Status ValidateCanonicalOrder(const std::vector<Payload>& payloads) {
                    "Payloads do not begin with Manifest and StringData"));
     int phase = 0;
     std::uint32_t next_blob_id = 1;
-    std::uint32_t next_sound_id = 1;
     std::unordered_set<std::string> model_names;
-    std::string_view previous_sound_name;
-    bool saw_sound = false;
     bool saw_thumb_button = false;
     bool saw_thumb_icon = false;
     for (std::size_t index = 0; index < payloads.size(); ++index) {
@@ -201,21 +180,13 @@ absl::Status ValidateCanonicalOrder(const std::vector<Payload>& payloads) {
                     absl::InvalidArgumentError(
                         "Noncanonical named image record"));
                 break;
-            case PayloadKind::kSoundStream:
+            case PayloadKind::kSoundChunk:
                 phase = 3;
-                YSM_ASSERT(
-                    payload.logical_id == next_sound_id++ &&
-                        (!saw_sound ||
-                         UnsignedUtf8Less(previous_sound_name, payload.name)),
-                    absl::InvalidArgumentError(
-                        "Sound streams are not in canonical order"));
-                previous_sound_name = payload.name;
-                saw_sound = true;
+                YSM_ASSERT(payload.logical_id == next_blob_id++,
+                           absl::InvalidArgumentError(
+                               "Noncanonical sound chunk record"));
                 break;
         }
-        YSM_ASSERT(
-            phase != 3 || payload.kind == PayloadKind::kSoundStream,
-            absl::InvalidArgumentError("Payload appears after sound streams"));
     }
     return absl::OkStatus();
 }
@@ -237,7 +208,7 @@ absl::StatusOr<BufferManaged> EncodeDescriptor(const ImportResult& result) {
                absl::InvalidArgumentError("Invalid inner version"));
     YSM_ASSERT(result.metadata.source_size <= kMaxSourceSize,
                absl::ResourceExhaustedError("Source size exceeds limit"));
-    YSM_ASSERT(result.payloads.size() <= kMaxPayloadCount,
+    YSM_ASSERT(result.payloads.size() <= v3::kMaxPayloadCount,
                absl::ResourceExhaustedError("Payload count exceeds limit"));
     YSM_RETURN_IF_ERROR(ValidateCanonicalOrder(result.payloads));
 
@@ -254,7 +225,7 @@ absl::StatusOr<BufferManaged> EncodeDescriptor(const ImportResult& result) {
 
     BufferManaged output(descriptor_size);
     std::size_t offset = 0;
-    constexpr BufferFixed<8> kMagic{'Y', 'S', 'M', 'L', 'E', 'G', 'I', 0};
+    constexpr BufferFixed<8> kMagic{'Y', 'S', 'M', 'L', 'E', 'G', 'I', 1};
     Copy(kMagic, Slice(output, offset, kMagic.size()));
     offset += kMagic.size();
     StoreLittleEndian(output, offset, result.metadata.inner_version);
@@ -276,19 +247,11 @@ absl::StatusOr<BufferManaged> EncodeDescriptor(const ImportResult& result) {
         StoreLittleEndian(output, offset,
                           static_cast<std::uint32_t>(payload.name.size()));
         StoreLittleEndian(output, offset,
-                          payload.image ? payload.image->width
-                                        : payload.sound
-                                              ? payload.sound->channels
-                                              : 0);
+                          payload.image ? payload.image->width : 0);
         StoreLittleEndian(output, offset,
-                          payload.image ? payload.image->height
-                                        : payload.sound
-                                              ? payload.sound->sample_rate
-                                              : 0);
+                          payload.image ? payload.image->height : 0);
         StoreLittleEndian<std::uint64_t>(
-            output, offset,
-            payload.image ? payload.image->frame_count
-                          : payload.sound ? payload.sound->frames : 0);
+            output, offset, payload.image ? payload.image->frame_count : 0);
         StoreLittleEndian(output, offset,
                           static_cast<std::uint64_t>(payload.bytes.size()));
         Copy(StrBuf(payload.name), Slice(output, offset, payload.name.size()));

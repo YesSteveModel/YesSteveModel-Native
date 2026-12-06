@@ -20,25 +20,26 @@ struct ImageInfo {
     uint32_t height = 0;
     ImageFormat format = ImageFormat::kRgba;
     uint32_t frame_count = 0;
+    bool animated = false;
 };
 
-struct EncodeResult {
+struct EncodedImage {
     ImageInfo info;
-    size_t size;
+    BufferManaged bytes;
 };
 
+// Probe and decode return DataLoss only for a confirmed media rejection.
 absl::StatusOr<ImageInfo> ImageProbe(BufferViewR image_buffer);
 
 absl::Status ImageDecode(BufferViewR img, const ImageInfo& info,
                          BufferView dst);
 
-absl::StatusOr<EncodeResult> ImageEncodeLossy(BufferViewR pixels,
+absl::StatusOr<EncodedImage> ImageEncodeLossy(BufferViewR pixels,
                                               uint32_t width, uint32_t height,
-                                              BufferView dst, size_t max_width,
-                                              size_t max_height);
+                                              uint32_t max_width,
+                                              uint32_t max_height);
 
-absl::StatusOr<EncodeResult> ImageEncodeLossless(BufferViewR pixels,
+absl::StatusOr<EncodedImage> ImageEncodeLossless(BufferViewR pixels,
                                                  uint32_t width,
-                                                 uint32_t height,
-                                                 BufferView dst);
+                                                 uint32_t height);
 }  // namespace ysm::codec

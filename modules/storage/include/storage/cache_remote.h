@@ -20,7 +20,8 @@ class CacheRemote final {
 public:
     // Maintenance requires existing source authority; absence must not initialize an empty replacement.
     static std::pair<std::unique_ptr<CacheRemote>, Result> Open(
-        const std::filesystem::path& root, const CancellationState& cancelled, bool existing_only = false);
+        const std::filesystem::path& root, const CancellationState& cancelled, bool existing_only = false,
+        SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~CacheRemote();
     Values<CacheFile> LookupExact(ArtifactKind kind, std::string_view key, const CancellationState& cancelled);
     Result PublishExact(ArtifactKind kind, std::string_view key, const CacheFile& file,

@@ -1,6 +1,6 @@
 # Codec 基建
 
-[返回基建总览](../infrastructure_cn.md)
+[返回基建总览](../infrastructure.md)
 
 主要头文件：`<codec/blake3.h>`、`<codec/base64.h>`、`<codec/hex.h>`、`<codec/zstd.h>`、`<codec/zlib.h>`、`<codec/image.h>`、`<codec/archive.h>`、`<codec/audio.h>`、`<codec/java_random.h>`。
 
@@ -22,7 +22,21 @@ codec API 读取 `BufferViewR`，写入调用方 buffer 或 `BufferManaged`。�
 
 ## 图片
 
-使用 `ImageProbe` 获得尺寸，校验 `width * height * 4` 后分配 RGBA buffer，再调用 `ImageDecode`。`ImageEncodeLossy` / `ImageEncodeLossless` 返回 `EncodeResult{info, size}`；有效输出是 `size` 指定的前缀。
+`ImageProbe` 从自描述媒体取得格式、完整的 `uint32_t` 宽高、帧数和动画标记。调用方对不可变源字节及其探测结果应用自身的帧数和尺寸限制，再提供足够的 RGBA8 输出空间调用 `ImageDecode`。裸 RGBA 使用调用方提供的尺寸和精确字节长度。
+
+探测和解码以 `DataLoss` 表示已确认的媒体拒绝，以 `ResourceExhausted` 表示底层明确报告的内存不足。参数、目标缓冲区、运行环境和归因不明的错误属于操作失败。分类依据下表列出的底层接口。
+
+| 格式 | 分类依据 |
+| --- | --- |
+| PNG | libspng 报告的无效头、块、校验和、截断和行过滤器属于媒体拒绝。上下文分配或 `SPNG_EMEM` 属于资源不足。`SPNG_EIDAT_STREAM` 与 `SPNG_EZLIB` 可能来自压缩数据错误或 zlib 分配失败，按操作失败处理。 |
+| JPEG | TurboJPEG 上下文创建失败属于资源不足。其头读取和像素解码的失败返回值合并了多种原因，按操作失败处理。 |
+| WebP | libwebp 的头探测能区分坏头、截断与接口失败。像素解码返回空指针时按操作失败处理。 |
+| AVIF | libavif 的结构、尺寸冲突和截断错误属于媒体拒绝。明确的分配失败属于资源不足。AV1 后端的一般解码失败按操作失败处理。 |
+| ZTX | zstd 明确报告的无效帧属于媒体拒绝。解压成功但长度与像素声明不符也属于媒体拒绝。 |
+
+JNI 探测和解码返回 `1` 表示成功、`2` 表示确定性媒体拒绝、`3` 表示操作失败。JNI 框架默认值 `0` 也表示操作失败。探测成功时同步写入调用方的 `int[4]`，依次为宽度、高度、格式 ID 和动画标记。宽高保留无符号位模式，调用方在转为可分配尺寸前应用用途限制。
+
+`ImageEncodeLossy` 与 `ImageEncodeLossless` 返回拥有完整制品的 `EncodedImage`，其中 `bytes.size()` 是实际编码长度。
 
 具体 decoder/encoder 供格式门面实现和测试使用；普通调用方不直接选择平台 codec。
 
@@ -47,4 +61,4 @@ entry 名称是不可信路径。写入文件系统前拒绝绝对路径、`..`�
 
 ## 音频与兼容工具
 
-Ogg/Opus 的输入、输出和结束协议见[Opus 流解码](opus_cn.md)，生成期 inspect、R/T 候选与验证见[音频规范化](audio-normalization_cn.md)。`JavaRandom` 仅用于复现 Java `Random` 序列，不是密码学 RNG。
+Ogg/Opus 的输入、输出和结束协议见[Opus 流解码](opus.md)，生成期 inspect、R/T 候选与验证见[音频规范化](audio-normalization.md)。`JavaRandom` 仅用于复现 Java `Random` 序列，不是密码学 RNG。

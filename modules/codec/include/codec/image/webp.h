@@ -13,7 +13,7 @@ struct WebpDecoder final {
                         BufferView dst) const;
 };
 
-absl::StatusOr<EncodeResult> WebpEncodeLossless(BufferViewR pixels,
-                                                uint32_t width, uint32_t height,
-                                                BufferView dst);
+absl::StatusOr<EncodedImage> WebpEncodeLossless(BufferViewR pixels,
+                                                uint32_t width,
+                                                uint32_t height);
 }  // namespace ysm::codec::image

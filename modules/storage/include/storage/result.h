@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <vector>
 
+#include <absl/functional/function_ref.h>
+
 namespace ysm::storage {
 
 enum class Outcome : std::int32_t {
@@ -13,11 +15,21 @@ enum class Failure : std::int32_t {
     kNone, kResourceBusy, kCapacity, kAccessIo, kIncompatible, kContent,
     kClosed, kCancelled, kInternal
 };
+enum class TransactionPhase : std::int32_t {
+    kNotCommitted, kCommitted, kRolledBack, kUnknown,
+};
 struct Result {
     Outcome outcome = Outcome::kFailed;
     Failure failure = Failure::kNone;
-    bool committed = false;
+    TransactionPhase transaction = TransactionPhase::kNotCommitted;
+
+    bool Committed() const { return transaction == TransactionPhase::kCommitted; }
 };
+
+// Borrowed for one open. The integer identifies the committed schema's database role.
+using SchemaCommitted = absl::FunctionRef<void(int)>;
+inline constexpr auto kIgnoreSchemaCommit = [](int) {};
+
 template <typename T>
 struct Values {
     Result result;

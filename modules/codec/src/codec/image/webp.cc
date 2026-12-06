@@ -19,26 +19,40 @@ bool WebpDecoder::Is(BufferViewR image_data) const noexcept {
 }
 
 absl::StatusOr<ImageInfo> WebpDecoder::Probe(BufferViewR image_data) const {
-    int width = 0;
-    int height = 0;
-    YSM_ASSERT(
-        WebPGetInfo(image_data.data(), image_data.size(), &width, &height),
-        DataCorruption());
-    return ImageInfo{static_cast<uint32_t>(width),
-                     static_cast<uint32_t>(height), ImageFormat::kWebp, 1};
+    WebPBitstreamFeatures features{};
+    const auto status =
+        WebPGetFeatures(image_data.data(), image_data.size(), &features);
+    switch (status) {
+        case VP8_STATUS_OK:
+            break;
+        case VP8_STATUS_BITSTREAM_ERROR:
+        case VP8_STATUS_NOT_ENOUGH_DATA:
+        case VP8_STATUS_UNSUPPORTED_FEATURE:
+            return absl::DataLossError("Invalid WebP header."sv);
+        case VP8_STATUS_OUT_OF_MEMORY:
+            return absl::ResourceExhaustedError("WebP probe ran out of memory."sv);
+        default:
+            return absl::InternalError("WebP probe failed."sv);
+    }
+    return ImageInfo{static_cast<uint32_t>(features.width),
+                     static_cast<uint32_t>(features.height),
+                     ImageFormat::kWebp, 1, features.has_animation != 0};
 }
 
 absl::Status WebpDecoder::Decode(BufferViewR img, const ImageInfo& info,
                                  BufferView dst) const {
     YSM_ASSERT(WebPDecodeRGBAInto(img.data(), img.size(), dst.data(),
                                   dst.size(), info.width * 4),
-               DataCorruption());
+               absl::InternalError("WebP pixel decode failed."sv));
     return OkStatus();
 }
 
-absl::StatusOr<EncodeResult> WebpEncodeLossless(BufferViewR pixels,
-                                                uint32_t width, uint32_t height,
-                                                BufferView dst) {
+absl::StatusOr<EncodedImage> WebpEncodeLossless(BufferViewR pixels,
+                                                uint32_t width,
+                                                uint32_t height) {
+    YSM_ASSERT(width > 0 && width <= WEBP_MAX_DIMENSION && height > 0 &&
+                   height <= WEBP_MAX_DIMENSION,
+               absl::InvalidArgumentError("Invalid WebP dimensions"sv));
     WebPPicture pic{};
     WebPPictureInit(&pic);
     auto pic_guard = ScopeGuard([&]() { WebPPictureFree(&pic); });
@@ -52,23 +66,19 @@ absl::StatusOr<EncodeResult> WebpEncodeLossless(BufferViewR pixels,
     WebPConfig cfg;
     WebPConfigInit(&cfg);
     WebPConfigLosslessPreset(&cfg, 4);
+    // RGBA round trips include RGB under fully transparent pixels.
+    cfg.exact = 1;
 
-    BufferView out_buf = dst;
-    pic.custom_ptr = &out_buf;
-    pic.writer = [](const uint8_t* data, size_t data_size,
-                    const WebPPicture* picture) -> int {
-        auto& out_buf = *static_cast<BufferView*>(picture->custom_ptr);
-        if (data_size > out_buf.size()) [[unlikely]] {
-            return false;
-        }
-        Copy(BufferViewR{data, data_size}, Consume(out_buf, data_size));
-        return true;
-    };
+    WebPMemoryWriter output;
+    WebPMemoryWriterInit(&output);
+    auto output_guard = ScopeGuard([&] { WebPMemoryWriterClear(&output); });
+    pic.custom_ptr = &output;
+    pic.writer = WebPMemoryWrite;
 
     YSM_ASSERT(WebPEncode(&cfg, &pic), absl::InternalError(std::format(
                                            "Error encoding webp: {}",
                                            static_cast<int>(pic.error_code))));
-    return EncodeResult{ImageInfo{width, height, ImageFormat::kWebp, 1},
-                        dst.size() - out_buf.size()};
+    return EncodedImage{ImageInfo{width, height, ImageFormat::kWebp, 1},
+                        BufferManaged(BufferViewR{output.mem, output.size})};
 }
 }  // namespace ysm::codec::image

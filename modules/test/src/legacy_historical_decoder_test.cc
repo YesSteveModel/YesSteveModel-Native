@@ -18,6 +18,7 @@
 #include <v3/container/image.h>
 #include <v3/conversion/projector.h>
 
+#include <codec/audio.h>
 #include <codec/base64.h>
 
 #include "audio_test_fixture.h"
@@ -481,18 +482,12 @@ TEST(LegacyHistoricalDecoderTest, ClassifiesHistoricalSoundsBeforeMapCommit) {
     ASSERT_EQ(playable->common.sounds.size(), 1);
     EXPECT_EQ(playable->common.sounds.front().second.value.encoding,
               SoundEncoding::kOpus);
-    EXPECT_EQ(playable->common.sounds.front().second.value.channels, 2);
-    EXPECT_EQ(playable->common.sounds.front().second.value.sample_rate, 48'000);
-    EXPECT_EQ(playable->common.sounds.front().second.value.samples, 960);
 
     const auto vorbis = Decode(MakeCurrentSoundFixture(VorbisIdentification()));
     ASSERT_TRUE(vorbis.ok()) << vorbis.status();
     ASSERT_EQ(vorbis->common.sounds.size(), 1);
     EXPECT_EQ(vorbis->common.sounds.front().second.value.encoding,
               SoundEncoding::kVorbis);
-    EXPECT_EQ(vorbis->common.sounds.front().second.value.channels, 2);
-    EXPECT_EQ(vorbis->common.sounds.front().second.value.sample_rate, 44'100);
-    EXPECT_EQ(vorbis->common.sounds.front().second.value.samples, 1'103);
 
     constexpr std::array<Byte, 6> kMp3{'I', 'D', '3', 4, 0, 0};
     auto unknown = Decode(MakeCurrentSoundFixture(kMp3));
@@ -508,7 +503,7 @@ TEST(LegacyHistoricalDecoderTest, ClassifiesHistoricalSoundsBeforeMapCommit) {
     EXPECT_TRUE(unsupported->common.sounds.empty());
 }
 
-TEST(LegacyHistoricalDecoderTest, AccountsForNonZeroOpusGranuleOrigin) {
+TEST(LegacyHistoricalDecoderTest, ProjectsOpusFramesWithNonZeroGranuleOrigin) {
     constexpr std::array<Byte, 19> kHead{'O', 'p', 'u', 's', 'H', 'e', 'a',
                                          'd', 1,   2,   0x38, 1,   0,   0,
                                          0,   0,   0,   0,   0};
@@ -522,11 +517,16 @@ TEST(LegacyHistoricalDecoderTest, AccountsForNonZeroOpusGranuleOrigin) {
     AppendOggPage(bytes, kAudio, 0, kOrigin + 960, 2, 1);
     AppendOggPage(bytes, kAudio, 0x04, kOrigin + 1'800, 3, 1);
 
-    const auto decoded = Decode(MakeCurrentSoundFixture(bytes));
+    const auto fixture = MakeCurrentSoundFixture(bytes);
+    auto decoded = Decode(fixture);
     ASSERT_TRUE(decoded.ok()) << decoded.status();
-    ASSERT_EQ(decoded->common.sounds.size(), 1);
-    const auto& sound = decoded->common.sounds.front().second.value;
-    EXPECT_EQ(sound.encoding, SoundEncoding::kOpus);
+    const auto result = conversion::Convert(std::move(*decoded), fixture.size());
+    ASSERT_TRUE(result.ok()) << result.status();
+    const auto manifest =
+        ParsePayload<proto::manifest::Manifest>(result->payloads.front());
+    ASSERT_EQ(manifest.common_assets.sounds.size(), 1);
+    const auto& sound = manifest.common_assets.sounds.front();
+    EXPECT_EQ(sound.encoding, "OGG_OPUS");
     EXPECT_EQ(sound.sample_rate, 48'000);
     EXPECT_EQ(sound.samples, 1'488);
 }
@@ -887,8 +887,13 @@ TEST(LegacyHistoricalDecoderTest,
     animation.start_delay = MolangValue{MolangValueType::kString, 0, "delay"};
     animation.loop_delay = MolangValue{MolangValueType::kDouble, 1.5, {}};
     animation.override_previous = false;
-    animation.instructions.push_back(
-        InstructionKeyFrame{{"v.first=1", "v.second=2;"}, 1.0});
+    const std::vector<std::string> timeline{"v.first=1", "", "v.first=1",
+                                            "v.s='\xE6\xA8\xA1';\nv.second=2;"};
+    const std::vector<std::string> on_entry{"v.entered=1", "", "v.entered=1",
+                                            "v.ready=1;\n// \xE6\xA8\xA1"};
+    const std::vector<std::string> on_exit{"v.exited=1;\n", "v.exited=1;\n", "",
+                                           "// \xE6\xA8\xA1"};
+    animation.instructions = {{timeline, 1.0}, {{}, 2.0}};
     animation.sounds = {{"event-b", 2.0}, {"", 2.0}};
 
     AnimationController controller;
@@ -896,8 +901,10 @@ TEST(LegacyHistoricalDecoderTest,
     ControllerState state;
     state.animations = {{"idle", ""}};
     state.transitions = {{"also-missing", "query.ok"}};
-    state.on_entry = {"v.entered=1", "v.ready=1;"};
+    state.on_entry = on_entry;
+    state.on_exit = on_exit;
     controller.states.emplace_back("default", std::move(state));
+    controller.states.emplace_back("empty", ControllerState{});
     AnimationControllerFile controller_file;
     controller_file.controllers.emplace_back("controller",
                                              std::move(controller));
@@ -941,20 +948,22 @@ TEST(LegacyHistoricalDecoderTest,
     decoded->common.sounds.emplace_back(
         "z.ogg", WithSourceHash<LegacySound>{
                      "", LegacySound{BufferManaged(vorbis),
-                                     SoundEncoding::kVorbis, 2, 44'100, 960}});
+                                      SoundEncoding::kVorbis}});
     decoded->common.sounds.emplace_back(
         "a.ogg", WithSourceHash<LegacySound>{
-                     "", LegacySound{BufferManaged(opus), SoundEncoding::kOpus,
-                                     2, 48'000, 960}});
+                     "", LegacySound{BufferManaged(opus),
+                                      SoundEncoding::kOpus}});
     ReplaceModel projectile;
     projectile.source_key = "arrow";
     projectile.match = {"minecraft:arrow", "minecraft:arrow"};
+    projectile.animation = decoded->player->animations.front().second;
+    projectile.controller = decoded->player->controllers.front().second;
     decoded->projectiles.emplace_back(std::move(projectile));
 
     auto projected = conversion::Convert(*decoded, fixture.size());
     ASSERT_TRUE(projected.ok()) << projected.status();
     const auto& result = *projected;
-    ASSERT_EQ(result.payloads.size(), 11);
+    ASSERT_GE(result.payloads.size(), 11);
     EXPECT_EQ(result.metadata.inner_version, 32);
     EXPECT_EQ(result.metadata.source_size, fixture.size());
     EXPECT_TRUE(std::equal(decoded->model_id.begin(), decoded->model_id.end(),
@@ -962,7 +971,14 @@ TEST(LegacyHistoricalDecoderTest,
 
     const auto manifest =
         ParsePayload<proto::manifest::Manifest>(result.payloads[0]);
-    EXPECT_TRUE(manifest.common_assets.sounds.empty());
+    const auto& sounds = manifest.common_assets.sounds;
+    ASSERT_EQ(sounds.size(), 2);
+    EXPECT_EQ(sounds[0].name, "a.ogg");
+    EXPECT_EQ(sounds[0].channels, 2);
+    EXPECT_EQ(sounds[0].samples, 960);
+    EXPECT_EQ(sounds[1].name, "z.ogg");
+    EXPECT_EQ(sounds[1].channels, 1);
+    EXPECT_EQ(sounds[1].samples, 1'201);
     ASSERT_EQ(manifest.render_targets.size(), 2);
     EXPECT_EQ(manifest.render_targets[0].target_id, "player");
     EXPECT_EQ(manifest.render_targets[1].target_id, "projectile-1");
@@ -1013,11 +1029,19 @@ TEST(LegacyHistoricalDecoderTest,
         player.animation_files.front().value.animations.front();
     EXPECT_EQ(projected_animation.length,
               std::numeric_limits<float>::infinity());
-    ASSERT_EQ(projected_animation.instruction_keyframes.size(), 1);
-    EXPECT_EQ(
-        std::get<1>(
-            projected_animation.instruction_keyframes.front().programs.payload),
-        "v.first=1;\nv.second=2;\n");
+    const auto expect_sources = [](const auto& programs, const auto& sources) {
+        ASSERT_EQ(programs.size(), sources.size());
+        for (std::size_t index = 0; index < programs.size(); ++index) {
+            SCOPED_TRACE(index);
+            EXPECT_EQ(programs[index].format, 0);
+            ASSERT_EQ(programs[index].payload.index(), 1);
+            EXPECT_EQ(std::get<1>(programs[index].payload), sources[index]);
+        }
+    };
+    ASSERT_EQ(projected_animation.instruction_keyframes.size(), 2);
+    expect_sources(projected_animation.instruction_keyframes[0].programs,
+                   timeline);
+    EXPECT_TRUE(projected_animation.instruction_keyframes[1].programs.empty());
     ASSERT_EQ(projected_animation.sound_keyframes.size(), 2);
     EXPECT_EQ(projected_animation.sound_keyframes[0].data, "event-b");
     EXPECT_EQ(projected_animation.sound_keyframes[1].data, "");
@@ -1025,17 +1049,39 @@ TEST(LegacyHistoricalDecoderTest,
     const auto& projected_controller =
         player.animation_controllers.front().value.controllers.front();
     EXPECT_EQ(projected_controller.default_state, "missing");
+    ASSERT_EQ(projected_controller.states.size(), 2);
     const auto& projected_state = projected_controller.states.front();
     ASSERT_EQ(projected_state.animations.size(), 1);
     EXPECT_EQ(std::get<1>(projected_state.animations.front().condition.payload),
               "true");
-    ASSERT_TRUE(projected_state.on_entry.has_value());
-    EXPECT_EQ(std::get<1>(projected_state.on_entry->payload),
-              "v.entered=1;\nv.ready=1;\n");
+    expect_sources(projected_state.on_entry, on_entry);
+    expect_sources(projected_state.on_exit, on_exit);
+    EXPECT_TRUE(projected_controller.states[1].on_entry.empty());
+    EXPECT_TRUE(projected_controller.states[1].on_exit.empty());
     EXPECT_EQ(projected_state.transitions.front().dst, "also-missing");
     EXPECT_EQ(
         std::get<1>(projected_state.transitions.front().condition.payload),
         "query.ok");
+
+    const auto projectile_data =
+        ParsePayload<proto::asset::model::ModelData>(result.payloads[3]);
+    ASSERT_EQ(projectile_data.animation_files.size(), 1);
+    const auto& projectile_animations =
+        projectile_data.animation_files.front().value.animations;
+    ASSERT_EQ(projectile_animations.size(), 1);
+    ASSERT_EQ(projectile_animations.front().instruction_keyframes.size(), 2);
+    expect_sources(
+        projectile_animations.front().instruction_keyframes[0].programs,
+        timeline);
+    ASSERT_EQ(projectile_data.animation_controllers.size(), 1);
+    const auto& projectile_controllers =
+        projectile_data.animation_controllers.front().value.controllers;
+    ASSERT_EQ(projectile_controllers.size(), 1);
+    ASSERT_EQ(projectile_controllers.front().states.size(), 2);
+    expect_sources(projectile_controllers.front().states.front().on_entry,
+                   on_entry);
+    expect_sources(projectile_controllers.front().states.front().on_exit,
+                   on_exit);
 
     for (std::size_t index = 4; index < 8; ++index) {
         EXPECT_EQ(result.payloads[index].kind, PayloadKind::kBlobImage);
@@ -1048,16 +1094,31 @@ TEST(LegacyHistoricalDecoderTest,
         result.payloads[7].bytes.data()));
     EXPECT_EQ(result.payloads[8].kind, PayloadKind::kNamedImage);
     EXPECT_EQ(result.payloads[8].name, "thumb-icon");
-    EXPECT_EQ(result.payloads[9].name, "a.ogg");
-    EXPECT_EQ(result.payloads[10].name, "z.ogg");
-    ASSERT_TRUE(result.payloads[9].sound.has_value());
-    EXPECT_EQ(result.payloads[9].sound->channels, 2);
-    EXPECT_EQ(result.payloads[9].sound->sample_rate, 48'000);
-    EXPECT_EQ(result.payloads[9].sound->frames, 960);
-    ASSERT_TRUE(result.payloads[10].sound.has_value());
-    EXPECT_EQ(result.payloads[10].sound->channels, 2);
-    EXPECT_EQ(result.payloads[10].sound->sample_rate, 44'100);
-    EXPECT_EQ(result.payloads[10].sound->frames, 960);
+    std::size_t sound_payload = 9;
+    std::uint32_t sound_blob_id = 8;
+    for (const auto& sound : sounds) {
+        EXPECT_EQ(sound.encoding, "OGG_OPUS");
+        EXPECT_EQ(sound.sample_rate, 48'000);
+        ASSERT_FALSE(sound.chunk_ids.empty());
+        const auto head = StrBuf(sound.first_page);
+        std::vector<Byte> stream(head.begin(), head.end());
+        for (const auto id : sound.chunk_ids) {
+            ASSERT_LT(sound_payload, result.payloads.size());
+            const auto& chunk = result.payloads[sound_payload++];
+            EXPECT_EQ(id, sound_blob_id++);
+            EXPECT_EQ(chunk.logical_id, id);
+            EXPECT_EQ(chunk.kind, PayloadKind::kSoundChunk);
+            EXPECT_EQ(chunk.encoding, PayloadEncoding::kDirect);
+            EXPECT_TRUE(chunk.name.empty());
+            stream.insert(stream.end(), chunk.bytes.begin(), chunk.bytes.end());
+        }
+        const auto facts = ::ysm::codec::InspectAudio(stream);
+        ASSERT_TRUE(facts.ok()) << facts.status();
+        EXPECT_EQ(facts->codec, ::ysm::codec::AudioCodec::kOpus);
+        EXPECT_EQ(facts->channels, sound.channels);
+        EXPECT_EQ(facts->frames, sound.samples);
+    }
+    EXPECT_EQ(sound_payload, result.payloads.size());
 
     auto repeated = conversion::Convert(*decoded, fixture.size());
     ASSERT_TRUE(repeated.ok()) << repeated.status();

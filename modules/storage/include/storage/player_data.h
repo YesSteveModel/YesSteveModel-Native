@@ -13,7 +13,7 @@
 
 namespace ysm::storage {
 
-enum class FactKind : std::int32_t { kRoaming, kFavourite, kLocalSelection };
+enum class FactKind : std::int32_t { kRoaming, kFavourite, kLocalSelection, kTexture };
 struct PlayerFact {
     std::string identity;
     std::string value;
@@ -25,7 +25,8 @@ struct PlayerFact {
 class PlayerData final {
 public:
     static std::pair<std::unique_ptr<PlayerData>, Result> Open(
-        const std::filesystem::path& root, const CancellationState& cancelled);
+        const std::filesystem::path& root, const CancellationState& cancelled,
+        SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~PlayerData();
     Values<PlayerFact> ReadPreference(std::string_view player, FactKind kind,
         std::string_view identity, const CancellationState& cancelled);

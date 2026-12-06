@@ -2,6 +2,7 @@
 
 #include <proxy/proxy.h>
 #include <algorithm>
+#include <limits>
 
 #include "codec/image/avif.h"
 #include "codec/image/jpeg.h"
@@ -50,19 +51,24 @@ absl::StatusOr<ImageInfo> ImageProbe(BufferViewR img) {
         return decoder != nullptr && decoder->Is(img);
     });
     YSM_ASSERT(result != kDecoders.end(),
-               absl::InvalidArgumentError("Unsupported image format."sv));
-    ImageInfo info;
-    YSM_ASSIGN_OR_RETURN(info, (*result)->Probe(img));
+               absl::DataLossError("Unsupported image format."sv));
+    YSM_DECLARE_OR_RETURN(info, (*result)->Probe(img));
+    YSM_ASSERT(info.width > 0 && info.height > 0, DataCorruption());
     return info;
 }
 
 absl::Status ImageDecode(BufferViewR img, const ImageInfo& info,
                          BufferView dst) {
-    YSM_ASSERT_BUF_SIZE(dst, info.width * info.height * 4);
+    const auto pixels = static_cast<uint64_t>(info.width) * info.height;
+    YSM_ASSERT(pixels > 0 && pixels <= std::numeric_limits<size_t>::max() / 4,
+               absl::InvalidArgumentError("Invalid decoded image size."sv));
+    const auto bytes = static_cast<size_t>(pixels) * 4;
+    YSM_ASSERT(dst.size() >= bytes,
+               absl::InvalidArgumentError("Image destination too small."sv));
+    dst = dst.first(bytes);
 
     if (info.format == ImageFormat::kRgba) [[unlikely]] {
-        YSM_ASSERT(img.size() <= dst.size(),
-                   absl::InvalidArgumentError("Dst buffer too small."sv));
+        YSM_ASSERT(img.size() == bytes, DataCorruption());
         Copy(img, dst);
         return OkStatus();
     }
@@ -76,30 +82,29 @@ absl::Status ImageDecode(BufferViewR img, const ImageInfo& info,
     return decoder->Decode(img, info, dst);
 }
 
-absl::StatusOr<EncodeResult> ImageEncodeLossy(BufferViewR pixels,
+absl::StatusOr<EncodedImage> ImageEncodeLossy(BufferViewR pixels,
                                               uint32_t width, uint32_t height,
-                                              BufferView dst, size_t max_width,
-                                              size_t max_height) {
+                                              uint32_t max_width,
+                                              uint32_t max_height) {
 #ifndef YSM_ANDROID
     if (static_cast<uint64_t>(width) * height <=
             kMinLossySize * kMinLossySize &&
         width <= max_width && height <= max_height) {
-        return ImageEncodeLossless(pixels, width, height, dst);
+        return ImageEncodeLossless(pixels, width, height);
     }
-    return AvifEncodeLossy(pixels, width, height, dst, max_width, max_height);
+    return AvifEncodeLossy(pixels, width, height, max_width, max_height);
 #else
-    return ZtxEncodeLossless(pixels, width, height, dst, max_width, max_height);
+    return ZtxEncodeLossless(pixels, width, height, max_width, max_height);
 #endif
 }
 
-absl::StatusOr<EncodeResult> ImageEncodeLossless(BufferViewR pixels,
+absl::StatusOr<EncodedImage> ImageEncodeLossless(BufferViewR pixels,
                                                  uint32_t width,
-                                                 uint32_t height,
-                                                 BufferView dst) {
+                                                 uint32_t height) {
 #ifndef YSM_ANDROID
-    return WebpEncodeLossless(pixels, width, height, dst);
+    return WebpEncodeLossless(pixels, width, height);
 #else
-    return ZtxEncodeLossless(pixels, width, height, dst, width, height);
+    return ZtxEncodeLossless(pixels, width, height, width, height);
 #endif
 }
 }  // namespace ysm::codec

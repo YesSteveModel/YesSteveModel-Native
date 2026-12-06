@@ -89,9 +89,9 @@ YSM_PIMPL_DEFINITION(BakeIndex)
 BakeIndex::BakeIndex() = default;
 BakeIndex::~BakeIndex() = default;
 std::pair<std::unique_ptr<BakeIndex>, Result> BakeIndex::Open(
-    const std::filesystem::path& root, bool read_only, const CancellationState& cancelled) {
+    const std::filesystem::path& root, bool read_only, const CancellationState& cancelled, SchemaCommitted schema_committed) {
     auto owner = std::unique_ptr<BakeIndex>(new BakeIndex());
-    auto [connection, result] = OpenState(root, kLayout, cancelled, read_only);
+    auto [connection, result] = OpenState(root, kLayout, cancelled, schema_committed, read_only);
     if (!connection) return {nullptr, result};
     owner->Pimpl().connection = std::move(connection);
     owner->Pimpl().read_only = read_only;
@@ -127,7 +127,7 @@ Result BakeIndex::Publish(const BakeObject& object, const CancellationState& can
     if (Pimpl().read_only) return Error(Failure::kAccessIo, "Read-only bake index"_sv);
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         const auto& key = object.key; CheckBakeKey(key); CheckPayload(object.file.metadata); CheckInstance(object.file.location.instance);
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         // A retained production is immutable. Re-publication must consume a new
         // allocation, so stale feedback cannot be revived by an old producer.
         auto& existing = connection.Query("SELECT 1 FROM objects WHERE file_id=?"_sv); existing.bind(1, SignedId(object.file.location.file_id));
@@ -141,7 +141,7 @@ Result BakeIndex::Publish(const BakeObject& object, const CancellationState& can
         BindPartition(insert, key.partition); BindText(insert, 6, key.exact); BindText(insert, 7, key.abi);
         BindText(insert, 8, key.capability); BindText(insert, 9, key.engine_package); BindText(insert, 10, key.compilation); BindText(insert, 11, key.frozen);
         BindLocation(insert, 12, object.file.location); BindBlob(insert, 14, object.file.metadata); insert.exec();
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Values<BakeObject> BakeIndex::PageObjects(std::optional<std::uint64_t> after_id, const CancellationState& cancelled) {
@@ -163,19 +163,19 @@ Values<BakeObject> BakeIndex::PageObjects(std::optional<std::uint64_t> after_id,
 Result BakeIndex::Revoke(const CacheLocation& location, const CancellationState& cancelled) {
     if (Pimpl().read_only) return Error(Failure::kAccessIo, "Read-only bake index"_sv);
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
-        connection.Exec("BEGIN IMMEDIATE"_sv);
+        connection.BeginWrite();
         auto& existing = connection.Query("SELECT 1 FROM objects WHERE file_id=? AND instance=?"_sv); BindLocation(existing, 1, location);
         if (!existing.executeStep()) return Success(Outcome::kRejected);
         auto& object = connection.Query("UPDATE objects SET reusable=0 WHERE file_id=? AND instance=?"_sv); BindLocation(object, 1, location); object.exec();
-        connection.Exec("COMMIT"_sv); return Success();
+        connection.CommitWrite(); return Success();
     });
 }
 Result BakeIndex::Forget(const CacheLocation& location, const CancellationState& cancelled) {
     if (Pimpl().read_only) return Error(Failure::kAccessIo, "Read-only bake index"_sv);
     return Pimpl().connection->Run(cancelled, [&](Connection& connection) {
         auto& query = connection.Query("DELETE FROM objects WHERE file_id=?1 AND instance=?2 AND reusable=0 RETURNING file_id"_sv);
-        BindLocation(query, 1, location); const bool found = query.executeStep();
-        if (found && query.executeStep()) throw SQLite::Exception("Multiple bake objects", SQLITE_CORRUPT);
+        BindLocation(query, 1, location);
+        const bool found = connection.WriteReturningOne(query, "Multiple bake objects"_sv);
         return Success(found ? Outcome::kCommitted : Outcome::kRejected);
     });
 }

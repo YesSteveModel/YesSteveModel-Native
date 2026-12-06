@@ -32,10 +32,20 @@ absl::Status ZstdStatus(size_t result) {
         case ZSTD_error_parameter_outOfBound:
             return absl::InvalidArgumentError(
                 absl::StrCat("zstd parameter error: ", error_name));
-        default:
+        case ZSTD_error_prefix_unknown:
+        case ZSTD_error_version_unsupported:
+        case ZSTD_error_frameParameter_unsupported:
+        case ZSTD_error_corruption_detected:
+        case ZSTD_error_checksum_wrong:
+        case ZSTD_error_literals_headerWrong:
+        case ZSTD_error_dictionary_corrupted:
+        case ZSTD_error_dictionary_wrong:
+        case ZSTD_error_srcSize_wrong:
             return absl::DataLossError(
                 absl::StrCat("zstd frame is invalid or truncated: ",
                              error_name));
+        default:
+            return absl::InternalError(error_name);
     }
 }
 

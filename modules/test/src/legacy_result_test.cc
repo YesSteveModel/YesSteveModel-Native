@@ -15,12 +15,9 @@ namespace {
 Payload MakePayload(PayloadKind kind, PayloadEncoding encoding,
                     std::uint32_t logical_id, std::string name,
                     std::string_view bytes = {},
-                    std::optional<ImageMetadata> image = std::nullopt,
-                    std::optional<v3::SoundMetadata> sound = std::nullopt) {
-    return Payload{kind,       encoding,
-                   logical_id, std::move(name),
-                   image,      BufferManaged(StrBuf(bytes)),
-                   sound};
+                    std::optional<ImageMetadata> image = std::nullopt) {
+    return Payload{kind, encoding, logical_id, std::move(name), image,
+                   BufferManaged(StrBuf(bytes))};
 }
 
 ImportResult MinimalResult() {
@@ -51,7 +48,7 @@ std::uint64_t ReadU64(BufferViewR data, std::size_t offset) {
     return value;
 }
 
-TEST(LegacyResultProtocolTest, EncodesExactUnversionedDescriptor) {
+TEST(LegacyResultProtocolTest, EncodesExactVersionOneDescriptor) {
     auto result = MinimalResult();
     for (std::size_t index = 0; index < result.metadata.model_id.size();
          ++index) {
@@ -63,7 +60,7 @@ TEST(LegacyResultProtocolTest, EncodesExactUnversionedDescriptor) {
     ASSERT_EQ(descriptor->size(), 60 + 40 * 3 + 6);
     EXPECT_EQ(
         std::string_view(reinterpret_cast<const char*>(descriptor->data()), 8),
-        std::string_view("YSMLEGI\0", 8));
+        std::string_view("YSMLEGI\x01", 8));
     EXPECT_EQ(ReadU32(*descriptor, 8), 17);
     EXPECT_EQ(ReadU32(*descriptor, 12), 3);
     EXPECT_EQ(ReadU32(*descriptor, 16), 0);
@@ -95,22 +92,24 @@ TEST(LegacyResultProtocolTest, AcceptsZtxAndRejectsRgbaImagePayloads) {
     EXPECT_EQ(static_cast<std::uint16_t>(PayloadEncoding::kZtx), 8);
 }
 
-TEST(LegacyResultProtocolTest, EnforcesCanonicalSoundOrderAndIds) {
+TEST(LegacyResultProtocolTest, EnforcesCanonicalDirectSoundChunks) {
     auto result = MinimalResult();
-    result.payloads.emplace_back(MakePayload(PayloadKind::kSoundStream,
-                                             PayloadEncoding::kOggVorbis, 1,
-                                             "a.ogg", "ogg", std::nullopt,
-                                             v3::SoundMetadata{2, 44'100, 960}));
-    result.payloads.emplace_back(MakePayload(PayloadKind::kSoundStream,
-                                             PayloadEncoding::kOggOpus, 2,
-                                             "z.ogg", "ogg", std::nullopt,
-                                             v3::SoundMetadata{2, 48'000, 960}));
+    result.payloads.emplace_back(MakePayload(PayloadKind::kSoundChunk,
+                                             PayloadEncoding::kDirect, 3,
+                                             "", "first"));
+    result.payloads.emplace_back(MakePayload(PayloadKind::kSoundChunk,
+                                             PayloadEncoding::kDirect, 4,
+                                             "", "tail"));
     EXPECT_TRUE(EncodeDescriptor(result).ok());
 
-    result.payloads.back().logical_id = 3;
+    result.payloads.back().logical_id = 5;
     EXPECT_EQ(EncodeDescriptor(result).status().code(),
               absl::StatusCode::kInvalidArgument);
-    result.payloads.back().logical_id = 2;
+    result.payloads.back().logical_id = 4;
+    result.payloads.back().name = "tone";
+    EXPECT_EQ(EncodeDescriptor(result).status().code(),
+              absl::StatusCode::kInvalidArgument);
+    result.payloads.back().name.clear();
     std::swap(result.payloads[result.payloads.size() - 2],
               result.payloads.back());
     EXPECT_EQ(EncodeDescriptor(result).status().code(),

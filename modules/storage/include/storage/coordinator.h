@@ -18,7 +18,8 @@ namespace ysm::storage {
 class Coordinator final {
 public:
     static std::pair<std::unique_ptr<Coordinator>, Result> Open(
-        const std::filesystem::path& scope, const CancellationState& cancelled);
+        const std::filesystem::path& scope, const CancellationState& cancelled,
+        SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~Coordinator();
     Result BeginCleanup(const CancellationState& cancelled);
     Result EndCleanup();

@@ -28,9 +28,9 @@ YSM_JNI_ENTRY(
 }
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/render/NativeBakedModel;nBake(Ljava/lang/Object;J[SJIIJ)J",
+    "Lcom/elfmcys/ysm/natives/render/NativeBakedModel;nBake(Ljava/lang/Object;J[SJIIJLjava/lang/Runnable;)J",
     (model_data_buf, model_data_flags, sorted_bone_indices_array, pixels_ptr,
-     pixels_width, pixels_height, bake_options)) {
+     pixels_width, pixels_height, bake_options, on_release)) {
     YSM_DECLARE_OR_RETURN(model_data,
                           java::BufferInput<true, true>::Get(
                               env, model_data_buf, model_data_flags));
@@ -54,7 +54,7 @@ YSM_JNI_ENTRY(
         model_data.size(), pixels_width, pixels_height,
         baked_model->Bones().sorted_bone_indices.size());
 
-    return DeliverModel(env, std::move(baked_model), sorted_bone_indices_array);
+    return DeliverModel(env, std::move(baked_model), sorted_bone_indices_array, on_release);
 }
 
 YSM_JNI_ENTRY(
@@ -105,8 +105,8 @@ YSM_JNI_ENTRY(
 }
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/render/NativeBakedModel;nRead(Ljava/lang/Object;J[S)J",
-    (baked_model_buf_obj, baked_model_buf_flags, sorted_bone_indices_array)) {
+    "Lcom/elfmcys/ysm/natives/render/NativeBakedModel;nRead(Ljava/lang/Object;J[SLjava/lang/Runnable;)J",
+    (baked_model_buf_obj, baked_model_buf_flags, sorted_bone_indices_array, on_release)) {
     YSM_DECLARE_OR_RETURN(
         baked_model_buf,
         java::BufferInput<true, true>::Get(env, baked_model_buf_obj,
@@ -115,6 +115,6 @@ YSM_JNI_ENTRY(
     YSM_LOG_DEBUG("Read baked model: input={} bytes, bones={}",
                   baked_model_buf.size(),
                   model->Bones().sorted_bone_indices.size());
-    return DeliverModel(env, std::move(model), sorted_bone_indices_array);
+    return DeliverModel(env, std::move(model), sorted_bone_indices_array, on_release);
 }
 }  // namespace ysm::lib::bake

@@ -37,6 +37,8 @@ absl::Status Extract(JNIEnv_* env, jlong state_ptr, jlong baked_model_ptr,
     }
     const auto locator_capacity =
         env->GetArrayLength(locator_bone_indices_array);
+    // The replaced model's final deleter can report through JNI after the array is unpinned.
+    const auto previous = state->Model() != baked_model ? state->Model() : nullptr;
     gfx::renderer::ModelState::ExtractOutput output;
     size_t locator_count;
     {

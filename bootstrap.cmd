@@ -7,13 +7,10 @@ for %%I in ("%SCRIPT_DIR%.") do set "ROOT=%%~fI"
 set "CONAN_DIR=%ROOT%\conan"
 set "CACHE_DIR=%CONAN_DIR%\cache"
 set "PROFILE_OVERRIDE=%CONAN_DIR%\profile-override"
-set "DEPS_DIR=%ROOT%\third-party"
-set "BASE_RECIPE_DIR=%CONAN_DIR%\base-recipe"
 
 set "CONAN_EXE="
 set "CMAKE_EXE="
 set "NINJA_EXE="
-set "DO_EXPORT="
 set "INSTALL_PROFILE="
 set "BUILD_COMMAND="
 set "TOOLCHAIN_PATH="
@@ -27,15 +24,6 @@ set "BUILD_ONLY="
 if "%~1"=="" goto :after_args
 if /I "%~1"=="-h" goto :usage_ok
 if /I "%~1"=="--help" goto :usage_ok
-if /I "%~1"=="setup" (
-    if defined DO_EXPORT (
-        echo error: setup was specified more than once.
-        goto :usage_error
-    )
-    set "DO_EXPORT=1"
-    shift
-    goto :parse_setup_args
-)
 if /I "%~1"=="build" goto :parse_build_command
 if /I "%~1"=="test" goto :parse_build_command
 if /I "%~1"=="benchmark" goto :parse_build_command
@@ -57,34 +45,6 @@ if /I "%~1"=="benchmark" set "BUILD_COMMAND=benchmark"
 shift
 shift
 goto :parse_build_args
-
-:parse_setup_args
-if "%~1"=="" goto :after_args
-if /I "%~1"=="-h" goto :usage_ok
-if /I "%~1"=="--help" goto :usage_ok
-if /I "%~1"=="--toolchain" (
-    if "%~2"=="" (
-        echo error: --toolchain requires a toolchain path.
-        goto :usage_error
-    )
-    set "TOOLCHAIN_PATH=%~2"
-    shift
-    shift
-    goto :parse_setup_args
-)
-if /I "%~1"=="--cache" (
-    if "%~2"=="" (
-        echo error: --cache requires a cache path.
-        goto :usage_error
-    )
-    set "CACHE_DIR=%~f2"
-    shift
-    shift
-    goto :parse_setup_args
-)
-
-echo error: unknown setup argument: %~1
-goto :usage_error
 
 :parse_build_args
 if "%~1"=="" goto :after_args
@@ -138,7 +98,7 @@ echo error: unknown %BUILD_COMMAND% argument: %~1
 goto :usage_error
 
 :after_args
-if not defined DO_EXPORT if not defined INSTALL_PROFILE goto :usage_error
+if not defined INSTALL_PROFILE goto :usage_error
 
 if not defined TOOLCHAIN_PATH goto :toolchain_checked
 if not exist "%TOOLCHAIN_PATH%\." (
@@ -147,10 +107,8 @@ if not exist "%TOOLCHAIN_PATH%\." (
 )
 :toolchain_checked
 
-if not defined INSTALL_PROFILE goto :profile_mode_checked
 call :validate_profile_mode
 if errorlevel 1 exit /b 1
-:profile_mode_checked
 
 set "CONAN_HOME=%CACHE_DIR%"
 if not exist "%CACHE_DIR%\." mkdir "%CACHE_DIR%" || exit /b 1
@@ -167,7 +125,6 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not defined BUILD_COMMAND goto :cmake_checked
 if defined DEPS_ONLY goto :cmake_checked
 if defined TOOLCHAIN_PATH (
     set "CMAKE_EXE=%TOOLCHAIN_PATH%\tool\cmake\bin\cmake.exe"
@@ -191,13 +148,11 @@ if errorlevel 1 (
 pushd "%ROOT%" || exit /b 1
 
 set "BOOTSTRAP_RESULT=0"
-if not defined DO_EXPORT goto :after_export
-call :export_recipes
-if errorlevel 1 set "BOOTSTRAP_RESULT=1"
-
-:after_export
-if not "%BOOTSTRAP_RESULT%"=="0" goto :finish
-if not defined INSTALL_PROFILE goto :finish
+call :sync_recipes
+if errorlevel 1 (
+    set "BOOTSTRAP_RESULT=1"
+    goto :finish
+)
 if defined DEPS_ONLY (
     call :install "%INSTALL_PROFILE%"
     if errorlevel 1 set "BOOTSTRAP_RESULT=1"
@@ -231,35 +186,17 @@ if not defined TOOLCHAIN_PATH (
 )
 exit /b 0
 
-:export_recipes
-if not exist "%BASE_RECIPE_DIR%\conanfile.py" (
-    echo error: base recipe does not exist: %BASE_RECIPE_DIR%
-    exit /b 1
+:sync_recipes
+set "SYNC_SOURCE=%CONAN_DIR%\recipe_cache_sync.py"
+set "SYNC_COMMANDS=%CONAN_HOME%\extensions\commands"
+set "SYNC_DESTINATION=%SYNC_COMMANDS%\cmd_ysm_sync.py"
+fc.exe /b "%SYNC_SOURCE%" "%SYNC_DESTINATION%" >nul 2>nul
+if errorlevel 1 (
+    if not exist "%SYNC_COMMANDS%\." mkdir "%SYNC_COMMANDS%" || exit /b 1
+    copy /b /y "%SYNC_SOURCE%" "%SYNC_DESTINATION%.tmp" >nul || exit /b 1
+    move /y "%SYNC_DESTINATION%.tmp" "%SYNC_DESTINATION%" >nul || exit /b 1
 )
-if not exist "%DEPS_DIR%\." (
-    echo error: dependency recipes directory does not exist: %DEPS_DIR%
-    exit /b 1
-)
-
-call :export_recipe "%BASE_RECIPE_DIR%"
-if errorlevel 1 exit /b 1
-
-set "FOUND_RECIPE="
-for /f "delims=" %%D in ('dir /b /ad /on "%DEPS_DIR%" 2^>nul') do (
-    if exist "%DEPS_DIR%\%%D\conanfile.py" (
-        set "FOUND_RECIPE=1"
-        call :export_recipe "%DEPS_DIR%\%%D"
-        if errorlevel 1 exit /b 1
-    )
-)
-if not defined FOUND_RECIPE (
-    echo error: no dependency recipes found in %DEPS_DIR%
-    exit /b 1
-)
-exit /b 0
-
-:export_recipe
-call :run_conan export "%~1" --user=ysm --channel=stable
+call :run_conan ysm-sync "%ROOT%"
 exit /b %ERRORLEVEL%
 
 :run_conan_with_profile
@@ -312,7 +249,6 @@ exit /b 2
 
 :usage
 echo Usage:
-echo   %~nx0 setup [--toolchain ^<toolchain_path^>] [--cache ^<path^>]
 echo   %~nx0 build ^<profile^> [--toolchain ^<toolchain_path^>] [--cache ^<path^>] [--deps-only] [--debug]
 echo   %~nx0 test ^<profile^> [--toolchain ^<toolchain_path^>] [--cache ^<path^>] [--build-only] [--debug]
 echo   %~nx0 benchmark ^<profile^> [--toolchain ^<toolchain_path^>] [--cache ^<path^>] [--build-only] [--debug]

@@ -1,60 +1,52 @@
-# Build Guide
+# 构建指南
 
-The following is the general build flow for contributors. It is intended for local development, testing, and ordinary contribution work, and may not exactly match the maintainer release environment.
+以下是面向贡献者的通用构建流程，主要用于本地开发、测试和日常贡献，可能与维护者所使用的发布环境不完全一致。
 
-The project has a complex native dependency stack and supports multiple target platform environments. The maintainers try to keep this flow usable, but cannot guarantee it will work smoothly on every machine or every build environment combination.
+本项目的依赖比较杂，且需要适配多种目标平台。维护者会尽力保证这套构建流程可用，但无法确保在每台机器、每种构建环境的组合下都能成功构建。
 
-If you run into trouble, need help matching the expected environment, or need to investigate a release-build difference, ask for help in the contributor chat group.
+如果在构建过程中遇到问题、需要协助对齐预期的构建环境，或想排查发布版与本地构建的差异，请在贡献者交流群中寻求帮助。
 
-## 0. Prerequisites
+## 0. 前置要求
 
-- Git >= 2.49 (important)
-- Network access that can reach GitHub reliably
-- Windows only: Visual Studio 2022+ (with the C++ workload and CMake components enabled)
-- GNU/Linux only: build-essential (with C++23 support)
-- Android only: Android NDK (with C++23 support)
-- macOS only: Xcode (with C++23 support)
-- CMake >= 3.29 + Ninja (Visual Studio and NDK already include them)
+- Git >= 2.49（很重要）
+- 良好的网络环境（能流畅访问 GitHub)
+- 仅 Windows：Visual Studio 2022+ (启用 C++ 负载和 CMake 组件)
+- 仅 GNU/Linux：build-essential（支持 C++23）
+- 仅 Android：Android NDK（支持 C++23）
+- 仅 macOS：XCode（支持 C++23）
+- CMake >= 3.29 + Ninja （VS 和 NDK 已集成）
 - NASM
 - Conan >= 2.28
-- Make sure Yasm is not in `PATH`.
+- 确保 `PATH` 环境变量里没有 Yasm
 
-## 1. Index Dependencies
+如果要复现官方构建，见[官方构建环境](official-build-environment.md)。
 
-Run this from the project root:
+## 1. 构建项目
 
-### Windows Example
+Windows 如果使用 Visual Studio MSVC 进行构建，先通过 vcvars 配置命令行环境。
 
-```bash
-.\bootstrap.cmd setup
-```
-
-<sub>*If you are building with Visual Studio's MSVC toolchain, you must first run the vcvars script to set up the command-line environment.*</sub>
-
-### Linux Example
-
-```bash
-./bootstrap.sh setup
-```
-
-This indexes the dependency recipes into the repository-local Conan cache at `conan/cache`. You usually only need to run it for the first build or after dependency changes.
-
-## 2. Build the Project
-
-Run this from the project root:
-
-### Windows Example
-
-```bash
+```powershell
 .\bootstrap.cmd build native
 ```
 
-### Linux Example
+Linux 和 macOS
 
 ```bash
 ./bootstrap.sh build native
 ```
 
-After this step, you can open and index the project with a CMake-capable IDE.
+完成后可使用支持 CMake 的 IDE 打开并索引此项目。
 
-For the toolchain versions and target environments used in official builds, see [Official Build Environment (Chinese only)](official-build-environment_cn.md).
+## 2. 运行单元测试
+
+Windows：
+
+```powershell
+.\bootstrap.cmd test native
+```
+
+Linux 和 macOS：
+
+```bash
+./bootstrap.sh test native
+```

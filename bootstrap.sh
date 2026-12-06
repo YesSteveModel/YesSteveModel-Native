@@ -8,13 +8,10 @@ root="$script_dir"
 conan_dir="$root/conan"
 cache_dir="$conan_dir/cache"
 profile_override="$conan_dir/profile-override"
-base_recipe_dir="$conan_dir/base-recipe"
-deps_dir="$root/third-party"
 
 conan_exe=""
 cmake_exe=""
 ninja_exe=""
-do_export=""
 install_profile=""
 build_command=""
 toolchain_path=""
@@ -27,7 +24,6 @@ build_only=""
 usage() {
     cat <<EOF
 Usage:
-  $(basename "$0") setup [--toolchain <toolchain_path>] [--cache <path>]
   $(basename "$0") build <profile> [--toolchain <toolchain_path>] [--cache <path>] [--deps-only] [--debug]
   $(basename "$0") test <profile> [--toolchain <toolchain_path>] [--cache <path>] [--build-only] [--debug]
   $(basename "$0") benchmark <profile> [--toolchain <toolchain_path>] [--cache <path>] [--build-only] [--debug]
@@ -63,29 +59,6 @@ parse_cache_arg() {
         usage_error
     fi
     cache_dir="$2"
-}
-
-parse_setup_args() {
-    while (($#)); do
-        case "$1" in
-            -h|--help)
-                usage
-                exit 0
-                ;;
-            --toolchain)
-                parse_toolchain_arg "$@"
-                shift 2
-                ;;
-            --cache)
-                parse_cache_arg "$@"
-                shift 2
-                ;;
-            *)
-                echo "error: unknown setup argument: $1" >&2
-                usage_error
-                ;;
-        esac
-    done
 }
 
 parse_build_args() {
@@ -137,16 +110,6 @@ while (($#)); do
             usage
             exit 0
             ;;
-        setup)
-            if [[ -n "$do_export" ]]; then
-                echo "error: setup was specified more than once." >&2
-                usage_error
-            fi
-            do_export=1
-            shift
-            parse_setup_args "$@"
-            break
-            ;;
         build|test|benchmark)
             build_command="$1"
             shift
@@ -172,7 +135,7 @@ while (($#)); do
     esac
 done
 
-if [[ -z "$do_export" && -z "$install_profile" ]]; then
+if [[ -z "$install_profile" ]]; then
     usage_error
 fi
 
@@ -182,8 +145,6 @@ if [[ -n "$toolchain_path" && ! -d "$toolchain_path" ]]; then
 fi
 
 validate_profile_mode() {
-    [[ -n "$install_profile" ]] || return 0
-
     if [[ "$install_profile" == "$native_profile" ]]; then
         if [[ -n "$toolchain_path" ]]; then
             echo "error: profile $native_profile cannot be used with --toolchain." >&2
@@ -234,7 +195,7 @@ detect_build_env_profile() {
     esac
 }
 
-if [[ -n "$toolchain_path" && -n "$build_command" ]]; then
+if [[ -n "$toolchain_path" ]]; then
     detect_build_env_profile || exit 1
 fi
 
@@ -253,7 +214,7 @@ if ! check_executable "$conan_exe" "Conan executable"; then
     exit 1
 fi
 
-if [[ -n "$build_command" && -z "$deps_only" ]]; then
+if [[ -z "$deps_only" ]]; then
     if [[ -n "$toolchain_path" ]]; then
         cmake_exe="$toolchain_path/tool/cmake/bin/cmake"
         ninja_exe="$toolchain_path/tool/ninja/bin/ninja"
@@ -279,36 +240,20 @@ run_conan() {
     "$conan_exe" "$@"
 }
 
-export_recipe() {
-    run_conan export "$1" --user=ysm --channel=stable
-}
-
-export_recipes() {
-    if [[ ! -f "$base_recipe_dir/conanfile.py" ]]; then
-        echo "error: base recipe does not exist: $base_recipe_dir" >&2
-        exit 1
+sync_recipes() {
+    local source="$conan_dir/recipe_cache_sync.py"
+    local commands="$CONAN_HOME/extensions/commands"
+    local destination="$commands/cmd_ysm_sync.py"
+    if ! cmp -s -- "$source" "$destination"; then
+        mkdir -p -- "$commands" || return 1
+        local temporary
+        temporary="$(mktemp "$destination.XXXXXX")" || return 1
+        if ! cp -- "$source" "$temporary" || ! mv -f -- "$temporary" "$destination"; then
+            rm -f -- "$temporary"
+            return 1
+        fi
     fi
-    if [[ ! -d "$deps_dir" ]]; then
-        echo "error: dependency recipes directory does not exist: $deps_dir" >&2
-        exit 1
-    fi
-
-    export_recipe "$base_recipe_dir" || return 1
-
-    local found_recipe=""
-    local recipe_dir
-    for recipe_dir in "$deps_dir"/*; do
-        [[ -d "$recipe_dir" ]] || continue
-        [[ -f "$recipe_dir/conanfile.py" ]] || continue
-
-        found_recipe=1
-        export_recipe "$recipe_dir" || return 1
-    done
-
-    if [[ -z "$found_recipe" ]]; then
-        echo "error: no dependency recipes found in $deps_dir" >&2
-        return 1
-    fi
+    run_conan ysm-sync "$root"
 }
 
 run_conan_with_profile() {
@@ -361,21 +306,14 @@ install_with_profile() {
 
 cd -- "$root" || exit 1
 
-result=0
-if [[ -n "$do_export" ]]; then
-    export_recipes || result=1
+sync_recipes || exit 1
+if [[ -n "$deps_only" ]]; then
+    install_with_profile "$install_profile"
+    exit $?
 fi
 
-if [[ "$result" == 0 && -n "$install_profile" ]]; then
-    if [[ -n "$deps_only" ]]; then
-        install_with_profile "$install_profile" || result=1
-    else
-        build_conf=(-c:h "user.ysm:build_mode=$build_command")
-        if [[ -n "$build_only" ]]; then
-            build_conf+=(-c:h user.ysm:build_only=True)
-        fi
-        run_conan_with_profile build "$install_profile" "${build_conf[@]}" || result=1
-    fi
+build_conf=(-c:h "user.ysm:build_mode=$build_command")
+if [[ -n "$build_only" ]]; then
+    build_conf+=(-c:h user.ysm:build_only=True)
 fi
-
-exit "$result"
+run_conan_with_profile build "$install_profile" "${build_conf[@]}"

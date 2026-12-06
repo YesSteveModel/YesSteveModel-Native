@@ -68,7 +68,7 @@ Coordinator::~Coordinator() {
     if (impl.admission && impl.gate) sqlite3_exec(impl.admission->getHandle(), "ROLLBACK", nullptr, nullptr, nullptr);
 }
 std::pair<std::unique_ptr<Coordinator>, Result> Coordinator::Open(
-    const std::filesystem::path& scope, const CancellationState& cancelled) {
+    const std::filesystem::path& scope, const CancellationState& cancelled, SchemaCommitted schema_committed) {
     auto resource = std::unique_ptr<Coordinator>(new Coordinator());
     Wait wait{&cancelled};
     try {
@@ -77,10 +77,10 @@ std::pair<std::unique_ptr<Coordinator>, Result> Coordinator::Open(
         const auto admission_path = NativePath(scope / kAdmissionLayout.filename);
         // Cleanup must check the same path spelling that was used to open the databases.
         impl.scope = admission_path.parent_path();
-        impl.admission = OpenConnection(admission_path, kAdmissionLayout, wait);
+        impl.admission = OpenConnection(admission_path, kAdmissionLayout, wait, schema_committed);
         Hooks admission_hooks(*impl.admission, wait);
         impl.admission->exec("BEGIN IMMEDIATE"); impl.gate = true;
-        impl.consumers = OpenConnection(impl.scope / kConsumersLayout.filename, kConsumersLayout, wait);
+        impl.consumers = OpenConnection(impl.scope / kConsumersLayout.filename, kConsumersLayout, wait, schema_committed);
         Hooks consumer_hooks(*impl.consumers, wait);
         impl.Shared();
         if (wait.stop()) return {nullptr, Error(Failure::kCancelled, "Registration cancelled"_sv)};
@@ -140,7 +140,8 @@ Result Coordinator::EndCleanup() {
         if (impl.exclusive) { impl.consumers->exec("ROLLBACK"); impl.exclusive = false; }
         if (!impl.shared) impl.Shared();
         impl.admission->exec("ROLLBACK"); impl.gate = false;
-        return Success();
+        // For this coordination operation the commit contract is restored protection and released admission.
+        return {.outcome = Outcome::kCommitted, .transaction = TransactionPhase::kCommitted};
     } catch (const SQLite::Exception& exception) {
         impl.broken = true;
         return Exception(exception);

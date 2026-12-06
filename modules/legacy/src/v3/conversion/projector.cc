@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include <buffer.h>
+#include <codec/audio.h>
 #include <err.h>
 
 #include <v3/container/image.h>
@@ -123,15 +125,12 @@ common_proto::Program SourceProgram(std::string source) {
     return result;
 }
 
-std::string JoinStatements(const std::vector<std::string>& sources) {
-    std::string result;
+std::vector<common_proto::Program> SourcePrograms(
+    std::span<const std::string> sources) {
+    std::vector<common_proto::Program> result;
+    result.reserve(sources.size());
     for (const auto& source : sources) {
-        result.append(source);
-        const auto last = source.find_last_not_of(" \t\r\n");
-        if (last == std::string::npos || source[last] != ';') {
-            result.push_back(';');
-        }
-        result.push_back('\n');
+        result.emplace_back(SourceProgram(source));
     }
     return result;
 }
@@ -293,7 +292,7 @@ absl::StatusOr<data_proto::Animation> ProjectAnimation(
     result.instruction_keyframes.reserve(source.instructions.size());
     for (const auto& frame : source.instructions) {
         data_proto::InstructionKeyFrame projected{};
-        projected.programs = SourceProgram(JoinStatements(frame.data));
+        projected.programs = SourcePrograms(frame.data);
         YSM_ASSIGN_OR_RETURN(
             projected.start_tick,
             ProjectFloat(frame.start_tick, "instruction keyframe tick"));
@@ -354,14 +353,8 @@ absl::StatusOr<data_proto::AnimationControllerFile> ProjectControllerFile(
                     transition.destination,
                     SourceProgram(transition.condition));
             }
-            if (!source_state.on_entry.empty()) {
-                state.on_entry =
-                    SourceProgram(JoinStatements(source_state.on_entry));
-            }
-            if (!source_state.on_exit.empty()) {
-                state.on_exit =
-                    SourceProgram(JoinStatements(source_state.on_exit));
-            }
+            state.on_entry = SourcePrograms(source_state.on_entry);
+            state.on_exit = SourcePrograms(source_state.on_exit);
             data_proto::BlendTransition blend_transition{};
             bool has_blend_transition = false;
             if (source_state.blend_transition.linear_length) {
@@ -1065,9 +1058,8 @@ absl::StatusOr<Payload> DirectPayload(PayloadKind kind,
                    std::nullopt, std::move(payload)};
 }
 
-absl::StatusOr<std::size_t> ProjectedPayloadCount(
+absl::StatusOr<std::size_t> MinimumPayloadCount(
     const container::LegacyModel& model) {
-    constexpr std::size_t kMaxPayloadCount = 32'766;
     std::size_t count = 2;
     auto add = [&](std::size_t additional) {
         if (additional > kMaxPayloadCount - count) {
@@ -1124,16 +1116,76 @@ absl::StatusOr<std::size_t> ProjectedPayloadCount(
             }
         }
     }
+    // Even the shortest sound needs a chunk beyond its Manifest entry.
     if (!add(model.common.sounds.size())) {
         return absl::ResourceExhaustedError("Too many legacy payload records");
     }
     return count;
 }
 
+absl::Status ProjectSounds(container::CommonAssets& common,
+                          manifest_proto::Manifest& manifest,
+                          std::vector<Payload>& payloads,
+                          std::uint32_t next_blob_id) {
+    YSM_DECLARE_OR_RETURN(sounds, SortedStringEntries(common.sounds, "sounds"));
+    auto& projected_sounds = manifest.common_assets.sounds;
+    projected_sounds.reserve(sounds.size());
+
+    // Preserve the serial used by the previous Java importer for Vorbis.
+    std::uint32_t model_serial = 0;
+    for (const unsigned char byte : manifest.info.properties.model_id) {
+        model_serial = model_serial * 31U + byte;
+    }
+    std::uint32_t sound_ordinal = 0;
+    for (auto* entry : sounds) {
+        auto& [name, item] = *entry;
+        if (name.empty()) {
+            return absl::InvalidArgumentError("Legacy sound name is empty");
+        }
+        auto& source = item.value;
+        const auto role = source.encoding == container::SoundEncoding::kVorbis
+                              ? ::ysm::codec::NormalizationRole::kTranscoded
+                              : ::ysm::codec::NormalizationRole::kRetained;
+        auto result = ::ysm::codec::NormalizeAudio(
+            source.bytes,
+            {.role = role, .transcoded_serial = model_serial ^ ++sound_ordinal},
+            [] { return false; });
+        if (!result.ok()) {
+            const auto& status = result.failure().status;
+            return absl::Status(
+                status.code(),
+                "Legacy sound " + name + ": " + std::string(status.message()));
+        }
+        source.bytes.reset();
+        auto audio = std::move(result).value();
+        if (audio.chunks.size() > kMaxPayloadCount - payloads.size()) {
+            return absl::ResourceExhaustedError("Too many legacy payload records");
+        }
+        common_proto::Sound sound{};
+        sound.name = name;
+        sound.encoding = "OGG_OPUS";
+        sound.channels = audio.facts.channels;
+        sound.sample_rate = audio.facts.sample_rate;
+        sound.samples = audio.facts.frames;
+        sound.first_page.assign(
+            reinterpret_cast<const char*>(audio.first_page.data()),
+            audio.first_page.size());
+        sound.chunk_ids.reserve(audio.chunks.size());
+        for (auto& chunk : audio.chunks) {
+            sound.chunk_ids.push_back(next_blob_id);
+            payloads.push_back(Payload{PayloadKind::kSoundChunk,
+                                       PayloadEncoding::kDirect, next_blob_id++,
+                                       "", std::nullopt, std::move(chunk)});
+        }
+        projected_sounds.emplace_back(std::move(sound));
+    }
+    return absl::OkStatus();
+}
+
 absl::StatusOr<ImportResult> BuildProjection(container::LegacyModel& model,
                                              std::uint64_t source_size) {
     std::size_t payload_count{};
-    YSM_ASSIGN_OR_RETURN(payload_count, ProjectedPayloadCount(model));
+    YSM_ASSIGN_OR_RETURN(payload_count, MinimumPayloadCount(model));
     std::vector<container::ReplaceModel*> projectiles;
     YSM_ASSIGN_OR_RETURN(projectiles,
                          OrderedReplacements(model.projectiles, model.version,
@@ -1192,19 +1244,10 @@ absl::StatusOr<ImportResult> BuildProjection(container::LegacyModel& model,
     }
     manifest.common_assets.strings_blob_id = 1;
     YSM_ASSIGN_OR_RETURN(manifest.info, ProjectInfo(model, images));
-    YSM_DECLARE_OR_RETURN(
-        sounds, SortedStringEntries(model.common.sounds, "sound streams"));
-
     std::vector<Payload> payloads;
     payloads.reserve(payload_count);
+    payloads.emplace_back();
     std::string serialization_scratch;
-    YSM_RETURN_IF_ERROR(
-        SerializeProto(manifest, "Manifest", serialization_scratch));
-    Payload manifest_payload;
-    YSM_ASSIGN_OR_RETURN(
-        manifest_payload,
-        DirectPayload(PayloadKind::kManifest, 0, "", serialization_scratch));
-    payloads.emplace_back(std::move(manifest_payload));
 
     strings_proto::StringData string_data;
     YSM_ASSIGN_OR_RETURN(string_data, ProjectStringData(model.common));
@@ -1238,20 +1281,14 @@ absl::StatusOr<ImportResult> BuildProjection(container::LegacyModel& model,
     for (auto& payload : named_images) {
         payloads.emplace_back(std::move(payload));
     }
-    std::uint32_t sound_id = 1;
-    for (auto* sound : sounds) {
-        auto& source = sound->second.value;
-        const auto encoding =
-            source.encoding == container::SoundEncoding::kVorbis
-                ? PayloadEncoding::kOggVorbis
-                : PayloadEncoding::kOggOpus;
-        payloads.push_back(Payload{PayloadKind::kSoundStream, encoding,
-                                   sound_id++, sound->first, std::nullopt,
-                                   std::move(source.bytes),
-                                   SoundMetadata{source.channels,
-                                                 source.sample_rate,
-                                                 source.samples}});
-    }
+    YSM_RETURN_IF_ERROR(ProjectSounds(
+        model.common, manifest, payloads,
+        next_model_blob + static_cast<std::uint32_t>(blob_images.size())));
+    YSM_RETURN_IF_ERROR(
+        SerializeProto(manifest, "Manifest", serialization_scratch));
+    YSM_ASSIGN_OR_RETURN(
+        payloads.front(),
+        DirectPayload(PayloadKind::kManifest, 0, "", serialization_scratch));
     return ImportResult{{model.version, source_size, model.model_id},
                         std::move(payloads)};
 }

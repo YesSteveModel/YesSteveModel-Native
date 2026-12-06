@@ -3,6 +3,7 @@
 #include <absl/status/statusor.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -12,13 +13,15 @@
 #include <buffer_managed.h>
 
 namespace ysm::legacy::v3 {
+inline constexpr std::size_t kMaxPayloadCount = 32'766;
+
 enum class PayloadKind : std::uint16_t {
     kManifest = 1,
     kStringData = 2,
     kModelData = 3,
     kBlobImage = 4,
     kNamedImage = 5,
-    kSoundStream = 6,
+    kSoundChunk = 6,
 };
 
 enum class PayloadEncoding : std::uint16_t {
@@ -28,8 +31,6 @@ enum class PayloadEncoding : std::uint16_t {
     kJpeg = 3,
     kWebp = 4,
     kAvif = 5,
-    kOggVorbis = 6,
-    kOggOpus = 7,
     kZtx = 8,
 };
 
@@ -45,12 +46,6 @@ struct ImageMetadata {
     std::uint32_t frame_count{};
 };
 
-struct SoundMetadata {
-    std::uint32_t channels{};
-    std::uint32_t sample_rate{};
-    std::uint64_t frames{};
-};
-
 struct Payload {
     PayloadKind kind{};
     PayloadEncoding encoding{};
@@ -58,7 +53,6 @@ struct Payload {
     std::string name;
     std::optional<ImageMetadata> image;
     BufferManaged bytes;
-    std::optional<SoundMetadata> sound;
 };
 
 struct ImportResult {

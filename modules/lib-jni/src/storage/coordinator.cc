@@ -5,10 +5,10 @@
 
 namespace ysm::lib::storage_bridge {
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCoordination;nOpen(Ljava/lang/String;J)J", (scope, cancelled), jlong{0}) {
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCoordination;nOpen(Ljava/lang/String;JLjava/util/function/IntConsumer;)J", (scope, cancelled, schema_committed), jlong{0}) {
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
     YSM_DECLARE_OR_RETURN(path, PathInput(env, scope));
-    return Complete(env, [&] { return storage::Coordinator::Open(path, *token); });
+    return Complete(env, [&] { return storage::Coordinator::Open(path, *token, SchemaObserver(env, schema_committed)); });
 }
 
 YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCoordination;nBeginCleanup(JJ)[J", (handle, cancelled)) {
