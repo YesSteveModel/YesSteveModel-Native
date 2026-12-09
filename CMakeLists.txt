@@ -14,6 +14,7 @@ include(third-party/import.cmake)
 
 add_subdirectory(modules/proto)
 add_subdirectory(modules/core)
+add_subdirectory(modules/physics)
 add_subdirectory(modules/gfx)
 add_subdirectory(modules/codec)
 add_subdirectory(modules/java)

@@ -2,7 +2,7 @@
 
 ## 模块依赖拓扑
 
-所有生产模块均为静态库，最终仅由 `lib-jni` 聚合导出单一共享库 `ysm`。
+原生模块按静态库划分。宿主通过 `lib-jni` 聚合导出的共享库 `ysm` 调用。
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,7 @@ flowchart LR
     proto["proto<br/>模型与资产 Schema 值类型"]
     codec["codec<br/>hash / zstd / archive / image / opus"]
     gfx["gfx<br/>bake / pose / schedule / CPU render"]
+    physics["physics<br/>每实体物理世界与骨局部增量"]
     storage["storage<br/>SQLite 业务索引与协调"]
     legacy["legacy<br/>旧版格式解码与转换"]
     java["java<br/>JNI 载体 / opaque handle / entry 注册"]
@@ -17,6 +18,7 @@ flowchart LR
 
     core --> codec
     core --> gfx
+    core --> physics
     core --> storage
     core --> legacy
     core --> java
@@ -27,6 +29,7 @@ flowchart LR
     core --> jni
     codec --> jni
     gfx --> jni
+    physics --> jni
     storage --> jni
     legacy --> jni
     java --> jni

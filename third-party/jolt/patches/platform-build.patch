@@ -1,0 +1,37 @@
+diff --git a/Jolt/Jolt.cmake b/Jolt/Jolt.cmake
+--- a/Jolt/Jolt.cmake
++++ b/Jolt/Jolt.cmake
+@@ -971,8 +971,9 @@ function(EMIT_X86_INSTRUCTION_SET_DEFINITIONS)
+ endfunction()
+ 
+ # Add the compiler commandline flags to select the right instruction sets
+-if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
+-	if ("${CMAKE_VS_PLATFORM_NAME}" STREQUAL "x86" OR "${CMAKE_VS_PLATFORM_NAME}" STREQUAL "x64")
++if (MSVC)
++	# The compiler architecture is also set with Ninja and clang-cl.
++	if (CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(X86|x64)$")
+ 		if (USE_AVX512)
+ 			target_compile_options(Jolt PUBLIC /arch:AVX512)
+ 		elseif (USE_AVX2)
+@@ -985,7 +986,7 @@ if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
+ else()
+ 	if (XCODE)
+ 		# XCode builds for multiple architectures, we can't set global flags
+-	elseif (CROSS_COMPILE_ARM OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "aarch64")
++	elseif (CROSS_COMPILE_ARM OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+ 		# ARM64 uses no special commandline flags
+ 	elseif (EMSCRIPTEN)
+ 		if (USE_WASM_SIMD)
+@@ -1037,8 +1038,10 @@ else()
+ 	endif()
+ endif()
+ 
+-# On Unix flavors we need the pthread library
+-if (NOT ("${CMAKE_SYSTEM_NAME}" STREQUAL "Windows") AND NOT EMSCRIPTEN)
++# Bionic provides pthreads in libc for either Android toolchain identity.
++if (ANDROID OR TARGET_OS STREQUAL "ANDROID")
++	target_compile_options(Jolt PUBLIC -pthread)
++elseif (NOT ("${CMAKE_SYSTEM_NAME}" STREQUAL "Windows") AND NOT EMSCRIPTEN)
+ 	target_compile_options(Jolt PUBLIC -pthread)
+ 	target_link_options(Jolt PUBLIC -pthread)
+ endif()

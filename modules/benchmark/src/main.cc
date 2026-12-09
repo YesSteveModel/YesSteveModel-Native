@@ -14,6 +14,7 @@
 #include "cube_transform.h"
 #include "euler_zyx.h"
 #include "model_state_extract.h"
+#include "physics_world.h"
 #include "sincos.h"
 
 #ifdef YSM_X64
@@ -240,6 +241,7 @@ int main(int argc, char** argv) {
 #endif
     ysm::benchmarking::RegisterEulerZYXBenchmarks();
     ysm::benchmarking::RegisterModelStateExtractBenchmarks();
+    ysm::benchmarking::RegisterPhysicsWorldBenchmark();
     ysm::benchmarking::RegisterCubeTransformBenchmarks();
 
     benchmark::Initialize(&argc, argv);

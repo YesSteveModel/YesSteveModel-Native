@@ -306,8 +306,14 @@ Ref<jobjectArray> ObjectArray(JNIEnv_* env, jclass type, jsize size, auto&& func
                             static_cast<size_t>(slice_length) <= remaining,    \
                         absl::InvalidArgumentError("Invalid array length"sv));    \
          \
+             return PinRange(env, buf, offset, slice_length);    \
+         }    \
+         \
+         /* For nested critical borrows, validate all ranges before taking the first pin. */    \
+         static absl::StatusOr<Critical##NAME##Array> PinRange(    \
+             JNIEnv_* env, TYPE##Array buf, size_t offset, size_t length) noexcept {    \
              void* mem;    \
-             if (slice_length > 0) [[likely]] {    \
+             if (length > 0) [[likely]] {    \
                  jboolean is_copy = false;    \
                  mem = env->GetPrimitiveArrayCritical(buf, &is_copy);    \
                  YSM_ASSERT(mem != nullptr,    \
@@ -315,8 +321,8 @@ Ref<jobjectArray> ObjectArray(JNIEnv_* env, jclass type, jsize size, auto&& func
              } else {    \
                  mem = nullptr;    \
              }    \
-             return Critical##NAME##Array{env, buf, static_cast<size_t>(offset),    \
-                                   static_cast<size_t>(slice_length),    \
+             return Critical##NAME##Array{env, buf, offset,    \
+                                   length,    \
                                    static_cast<TYPE*>(mem)};    \
          }    \
          \

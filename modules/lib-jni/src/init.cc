@@ -1,8 +1,10 @@
 #include <java/entry.h>
 
 #include <log.h>
+#include <physics/physics.h>
 
 #include "cpu.h"
+#include "physics/out_of_memory.h"
 
 using namespace ysm;
 
@@ -25,6 +27,15 @@ jint JNI_OnLoad(JavaVM* vm, void*) {
     }
 
     InitCpuInfo();
+    try {
+        physics::InitializePhysics();
+    } catch (const std::bad_alloc&) {
+        lib::physics_bridge::OutOfMemory(env).IgnoreError();
+        return JNI_ERR;
+    } catch (const std::exception& ex) {
+        YSM_LOG(ERROR, "Failed to initialize physics: {}", ex.what());
+        return JNI_ERR;
+    }
 
     return kJniVersion;
 }

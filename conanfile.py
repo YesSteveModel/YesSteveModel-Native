@@ -40,6 +40,7 @@ class YsmConan(ConanFile):
         self.requires("avif/1.4.2@ysm/stable")
         self.requires("blake3/1.8.7@ysm/stable")
         self.requires("cryptopp/8.9.0@ysm/stable")
+        self.requires("jolt/5.7.0@ysm/stable")
         self.requires("proxy/4.1.0@ysm/stable")
         self.requires("pystring/1.2.0@ysm/stable")
         self.requires("simdutf/9.4.0@ysm/stable")

@@ -1,0 +1,115 @@
+diff --git a/Jolt/Physics/Constraints/ConstraintPart/SwingTwistConstraintPart.h b/Jolt/Physics/Constraints/ConstraintPart/SwingTwistConstraintPart.h
+index 17aac43..45ee2e7 100644
+--- a/Jolt/Physics/Constraints/ConstraintPart/SwingTwistConstraintPart.h
++++ b/Jolt/Physics/Constraints/ConstraintPart/SwingTwistConstraintPart.h
+@@ -547,13 +547,13 @@ public:
+ 		return false;
+ 	}
+ 
+-	inline bool					GetClampedConeRotation(QuatArg inRotation, Quat &outRotation) const
++	inline bool					GetClampedLimitRotation(QuatArg inRotation, Quat &outRotation) const
+ 	{
+ 		Quat swing, twist;
+ 		inRotation.GetSwingTwist(swing, twist);
+ 		uint clamped_axis;
+ 		ClampSwingTwist(swing, twist, clamped_axis);
+-		if ((clamped_axis & (cClampedSwingYMin | cClampedSwingYMax | cClampedSwingZMin | cClampedSwingZMax)) == 0)
++		if (clamped_axis == 0)
+ 			return false;
+ 		outRotation = swing * twist;
+ 		return true;
+diff --git a/Jolt/Physics/Constraints/SixDOFConstraint.cpp b/Jolt/Physics/Constraints/SixDOFConstraint.cpp
+index 54fede4..aee6119 100644
+--- a/Jolt/Physics/Constraints/SixDOFConstraint.cpp
++++ b/Jolt/Physics/Constraints/SixDOFConstraint.cpp
+@@ -719,21 +719,29 @@ bool SixDOFConstraint::SolveVelocityConstraint(float inDeltaTime)
+ 	return impulse;
+ }
+ 
+-bool SixDOFConstraint::SolveConePositionLimit()
++bool SixDOFConstraint::SolveHardAngularPositionLimit()
+ {
+-	if (mSwingTwistConstraintPart.GetSwingType() != ESwingType::Cone || !IsRotationConstrained() || IsRotationFullyConstrained())
++	if (mHardLimitChild == EHardLimitChild::None || !IsRotationConstrained())
+ 		return false;
+-	Quat clamped;
+-	if (!mSwingTwistConstraintPart.GetClampedConeRotation(GetRotationInConstraintSpace(), clamped))
++
++	Quat current = GetRotationInConstraintSpace(), clamped;
++	if (IsRotationFullyConstrained())
++	{
++		clamped = current.Dot(mLockedRotation) < 0? -mLockedRotation : mLockedRotation;
++		if ((current.GetXYZW() - clamped.GetXYZW()).LengthSq() <= Square(1.0e-7f))
++			return false;
++	}
++	else if (!mSwingTwistConstraintPart.GetClampedLimitRotation(current, clamped))
+ 		return false;
+ 
+-	// Keep the reference side fixed after the coupled velocity and position solves.
+-	// A parent constraint already visited in a chain then keeps its solved angle.
+-	Quat relative = mConstraintToBody1 * clamped * mConstraintToBody2.Conjugated();
+-	bool move_body2 = mBody2->IsDynamic();
++	// Carry the child around its solved anchor; other incident rows remain bilateral.
++	bool move_body2 = mHardLimitChild == EHardLimitChild::Body2;
+ 	Body &body = move_body2? *mBody2 : *mBody1;
++	Quat relative = mConstraintToBody1 * clamped * mConstraintToBody2.Conjugated();
+ 	Quat rotation = (move_body2? mBody1->GetRotation() * relative : mBody2->GetRotation() * relative.Conjugated()).Normalized();
+-	body.SetPositionAndRotationInternal(body.GetCenterOfMassPosition() - rotation * body.GetShape()->GetCenterOfMass(), rotation, false);
++	Vec3 anchor = move_body2? mLocalSpacePosition2 : mLocalSpacePosition1;
++	RVec3 center = body.GetCenterOfMassPosition() + (body.GetRotation() * anchor - rotation * anchor);
++	body.SetPositionAndRotationInternal(center - rotation * body.GetShape()->GetCenterOfMass(), rotation, false);
+ 	return true;
+ }
+ 
+diff --git a/Jolt/Physics/Constraints/SixDOFConstraint.h b/Jolt/Physics/Constraints/SixDOFConstraint.h
+index 618aa86..191c7fb 100644
+--- a/Jolt/Physics/Constraints/SixDOFConstraint.h
++++ b/Jolt/Physics/Constraints/SixDOFConstraint.h
+@@ -121,7 +121,9 @@ public:
+ 	virtual void				WarmStartVelocityConstraint(float inWarmStartImpulseRatio) override;
+ 	virtual bool				SolveVelocityConstraint(float inDeltaTime) override;
+ 	virtual bool				SolvePositionConstraint(float inDeltaTime, float inBaumgarte) override;
+-	bool						SolveConePositionLimit();
++	enum class EHardLimitChild : uint8 { None, Body1, Body2 };
++	void						SetHardLimitChild(EHardLimitChild inChild) { mHardLimitChild = inChild; }
++	bool						SolveHardAngularPositionLimit();
+ #ifdef JPH_DEBUG_RENDERER
+ 	virtual void				DrawConstraint(DebugRenderer *inRenderer) const override;
+ 	virtual void				DrawConstraintLimits(DebugRenderer *inRenderer) const override;
+@@ -241,6 +243,7 @@ private:
+ 	Quat						mConstraintToBody1;
+ 	Quat						mConstraintToBody2;
+ 	Quat						mLockedRotation;
++	EHardLimitChild				mHardLimitChild = EHardLimitChild::None;
+ 
+ 	// Limits
+ 	uint8						mFreeAxis = 0;												// Bitmask of free axis (bit 0 = TranslationX)
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 522c9ed..7a12aec 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -2633,19 +2633,12 @@ void PhysicsSystem::JobSolvePositionConstraints(PhysicsUpdateContext *ioContext,
+ 						break;
+ 				}
+ 
+-				// Translational constraints and contact position corrections can rotate a
+-				// body after its cone was solved. Finish with only the hard angular rows.
+-				for (uint pass = 0; pass < 2; ++pass)
++				// Parent corrections precede their children in the sorted island.
++				for (const uint32 *i = constraints_begin; i != constraints_end; ++i)
+ 				{
+-					bool applied = false;
+-					for (const uint32 *i = constraints_begin; i != constraints_end; ++i)
+-					{
+-						Constraint *constraint = active_constraints[*i];
+-						if (constraint->GetSubType() == EConstraintSubType::SixDOF)
+-							applied |= static_cast<SixDOFConstraint *>(constraint)->SolveConePositionLimit();
+-					}
+-					if (!applied)
+-						break;
++					Constraint *constraint = active_constraints[*i];
++					if (constraint->GetSubType() == EConstraintSubType::SixDOF)
++						static_cast<SixDOFConstraint *>(constraint)->SolveHardAngularPositionLimit();
+ 				}
+ 			}
+ 

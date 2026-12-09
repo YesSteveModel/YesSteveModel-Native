@@ -62,6 +62,9 @@ class PoseStack {
     void RotateZYX(SimdTag tag, float x, float y, float z) noexcept;
 
     template <typename SimdTag>
+    void RotateQuat(SimdTag tag, float x, float y, float z, float w) noexcept;
+
+    template <typename SimdTag>
     void Scale(SimdTag tag, float x, float y, float z) noexcept;
 
     [[nodiscard]] YSM_INLINE const Pose& Last() const noexcept {

@@ -12,6 +12,7 @@
 #include "gfx/math/pose_stack.h"
 #include "gfx/bake/baked_model.h"
 #include "bone_attribute.h"
+#include "bone_physics_delta.h"
 #include "color.h"
 #include "schedule.h"
 
@@ -58,7 +59,7 @@ class ModelState {
         SimdTag tag,
         const std::shared_ptr<bake::BakedModel>& baked_model,
         std::span<const BoneAttribute> bone_attributes,
-        size_t locator_capacity);
+        size_t locator_capacity, BonePhysicsDeltaSpan physics = {});
 
     template <typename SimdTag>
     absl::StatusOr<ExtractOutput> ExtractSubtree(

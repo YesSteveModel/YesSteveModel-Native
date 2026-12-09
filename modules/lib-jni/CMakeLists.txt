@@ -54,6 +54,8 @@ endif ()
 target_link_libraries(ysm-lib-jni PRIVATE
         ysm-core
         ysm-gfx
+        ysm-physics
+        ysm-proto
         ysm-codec
         ysm-java
         ysm-storage
