@@ -27,7 +27,7 @@ TEST(LegacyJniEntryTest, StaticModuleContributesExactMainRegistryEntries) {
 
     EXPECT_TRUE(
         has_entry(kClassName, "nImport",
-                  "(Ljava/lang/Object;J)Lcom/elfmcys/ysm/natives/legacy/"
+                  "(Ljava/nio/ByteBuffer;)Lcom/elfmcys/ysm/natives/legacy/"
                   "NativeLegacyImportResult$Output;"));
     EXPECT_TRUE(has_entry(kClassName, "nShare", "(J)J"));
 }

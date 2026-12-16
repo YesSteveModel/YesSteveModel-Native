@@ -5,6 +5,7 @@ add_executable(ysm-benchmark ${benchmark_code_files})
 unset(benchmark_code_files)
 set_property(TARGET ysm-benchmark PROPERTY CXX_STANDARD 23)
 target_link_libraries(ysm-benchmark PRIVATE
+        ysm-physics
         ysm-proto
         ysm-core
         ysm-gfx-internal

@@ -1,7 +1,7 @@
 project(ysm-test CXX)
 
 file(GLOB_RECURSE test_code_files CONFIGURE_DEPENDS src/*.cpp src/*.cc)
-add_executable(ysm-test ${test_code_files})
+add_executable(ysm-test ${test_code_files} ../lib-jni/src/physics/compiled_spec.cc)
 unset(test_code_files)
 set_property(TARGET ysm-test PROPERTY CXX_STANDARD 23)
 if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -9,6 +9,7 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     set_source_files_properties(src/legacy_historical_decoder_test.cc PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif ()
 target_include_directories(ysm-test PRIVATE
+        ../physics/src
         ../legacy/src
         ../lib-jni/src)
 target_compile_definitions(ysm-test PRIVATE
@@ -17,6 +18,7 @@ target_compile_definitions(ysm-test PRIVATE
         YSM_TEST_STORAGE_DEBUG_LOG=$<BOOL:${YSM_ENABLE_DEBUG_LOG}>
 )
 target_link_libraries(ysm-test PRIVATE
+        ysm-physics Jolt::Jolt
         ysm-proto
         ysm-core
         ysm-gfx-internal
@@ -29,7 +31,7 @@ target_link_libraries(ysm-test PRIVATE
         yalantinglibs
         GTest::gtest
         opus
-        cryptopp)
+        cryptopp-modern::cryptopp)
 
 include(GoogleTest)
 set(fixture_dir_arg "--fixture-dir=${CMAKE_CURRENT_SOURCE_DIR}/data")

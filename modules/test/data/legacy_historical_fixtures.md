@@ -18,7 +18,7 @@ The fixtures begin at the decompressed v3 plaintext boundary. Envelope transform
 | 10 | controller vector/hash and animation loss optionals | empty controller closure and optional fields accepted |
 | 11 | sounds and sound keyframes | empty sound closure accepted; detailed sound projection is covered downstream |
 | 12 | extra animation buttons/classifications | empty new collections accepted |
-| 13 | `all_cutout` | explicit false value retained |
+| 13 | `force_culling` | explicit false value retained |
 | 14 | `disable_preview_rotation` | explicit false value retained |
 | 15 | structured controller blend transition | new reader gate selected |
 | 16 | user functions | empty function/hash closure accepted |

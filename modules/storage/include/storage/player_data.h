@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <cancellation.h>
 #include <pimpl.h>
@@ -13,11 +14,36 @@
 
 namespace ysm::storage {
 
-enum class FactKind : std::int32_t { kRoaming, kFavourite, kLocalSelection, kTexture };
+using RoamingWrite = proto::storage::StorageRoamingWrite;
+struct RoamingFields {
+    std::vector<std::string> names;
+    std::vector<float> values;
+};
+
 struct PlayerFact {
     std::string identity;
-    std::string value;
-    std::int64_t updated_utc_seconds = 0;
+    std::string texture;
+    std::string location;
+    bool selected = false;
+};
+
+struct PlayerUpdate {
+    std::string player;
+    PlayerFact value;
+};
+
+struct RoamingUpdate {
+    std::string player;
+    std::string model;
+    RoamingWrite mode;
+    RoamingFields fields;
+};
+
+struct PreferenceBatch {
+    std::vector<PlayerUpdate> selections;
+    std::vector<PlayerUpdate> textures;
+    std::vector<PlayerUpdate> favourites;
+    std::vector<RoamingUpdate> roaming;
 };
 
 // The Java owner serializes each complete operation and destruction. Results own
@@ -28,18 +54,28 @@ public:
         const std::filesystem::path& root, const CancellationState& cancelled,
         SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~PlayerData();
-    Values<PlayerFact> ReadPreference(std::string_view player, FactKind kind,
-        std::string_view identity, const CancellationState& cancelled);
-    Values<PlayerFact> PutPreference(std::string_view player, FactKind kind,
-        std::string_view identity, std::string_view value,
-        std::int64_t utc_seconds, const CancellationState& cancelled);
-    // A competing first fill returns the existing complete target.
-    Values<PlayerFact> InsertIfAbsentAndRead(std::string_view player, FactKind kind,
-        std::string_view identity, std::string_view value,
-        std::int64_t utc_seconds, const CancellationState& cancelled);
-    // Each page observes current facts; no cross-page snapshot is promised.
-    Values<PlayerFact> PagePreferences(std::string_view player, FactKind kind,
-        std::string_view after_identity, const CancellationState& cancelled);
+    // Existing selections and texture-only rows require the Java domain parsers before replacement.
+    Values<PlayerFact> InspectPreferences(const PreferenceBatch& keys, const CancellationState& cancelled);
+    // One atomic segment of distinct keys. Clear and first fill are separate FIFO barriers.
+    Result WritePreferences(PreferenceBatch batch, const CancellationState& cancelled);
+    Values<PlayerFact> ReadSelection(std::string_view player, const CancellationState& cancelled);
+    Values<PlayerFact> PutSelection(std::string_view player, std::string_view model, std::string_view texture,
+        std::string_view location, const CancellationState& cancelled);
+    Values<PlayerFact> ReadTexture(std::string_view player, std::string_view model, const CancellationState& cancelled);
+    Values<PlayerFact> PutTexture(std::string_view player, std::string_view model, std::string_view texture,
+        const CancellationState& cancelled);
+    Values<PlayerFact> ReadFavourite(std::string_view player, std::string_view model, const CancellationState& cancelled);
+    Values<PlayerFact> PutFavourite(std::string_view player, std::string_view model, bool selected,
+        const CancellationState& cancelled);
+    Values<PlayerFact> PageFavourites(std::string_view player, std::string_view after, const CancellationState& cancelled);
+    // UUIDs are the 16 bytes in network order. A present scope with no fields blocks inheritance.
+    Values<RoamingFields> ReadRoaming(std::string_view uuid, std::string_view model,
+        const CancellationState& cancelled);
+    Values<std::string> PageRoaming(std::string_view uuid, std::string_view after, std::string_view before,
+        const CancellationState& cancelled);
+    // Only first fill returns a snapshot. Ordinary writes never read back the complete scope.
+    Values<RoamingFields> WriteRoaming(std::string_view uuid, std::string_view model,
+        RoamingWrite mode, RoamingFields fields, const CancellationState& cancelled);
     PlayerData(const PlayerData&) = delete;
     PlayerData& operator=(const PlayerData&) = delete;
 private:

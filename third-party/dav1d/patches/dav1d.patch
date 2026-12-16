@@ -1,13 +1,13 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 new file mode 100644
-index 0000000..574e7c4
+index 0000000..71b43b1
 --- /dev/null
 +++ b/CMakeLists.txt
-@@ -0,0 +1,624 @@
+@@ -0,0 +1,627 @@
 +cmake_minimum_required(VERSION 3.20)
 +
 +project(dav1d
-+    VERSION 1.5.4
++    VERSION 1.5.5
 +    LANGUAGES C
 +)
 +
@@ -304,6 +304,7 @@ index 0000000..574e7c4
 +dav1d_config_bool(CONFIG_16BPC DAV1D_HAVE_16BPC)
 +dav1d_config_bool(HAVE_ASM DAV1D_ENABLE_ASM)
 +dav1d_config_bool(TRIM_DSP_FUNCTIONS DAV1D_TRIM_DSP_FUNCTIONS)
++dav1d_config_bool(CONFIG_ASM_DEBUG FALSE)
 +dav1d_config_bool(CONFIG_LOG DAV1D_LOGGING)
 +dav1d_config_bool(CONFIG_MACOS_KPERF DAV1D_MACOS_KPERF)
 +if(WIN32)
@@ -490,6 +491,7 @@ index 0000000..574e7c4
 +    list(APPEND DAV1D_SOURCES src/arm/cpu.c)
 +    list(APPEND DAV1D_ASM_SOURCES
 +        src/arm/64/itx.S
++        src/arm/64/lf_mask.S
 +        src/arm/64/looprestoration_common.S
 +        src/arm/64/msac.S
 +        src/arm/64/refmvs.S
@@ -522,18 +524,19 @@ index 0000000..574e7c4
 +    list(APPEND DAV1D_SOURCES src/x86/cpu.c)
 +    list(APPEND DAV1D_ASM_SOURCES
 +        src/x86/cpuid.asm
++        src/x86/lf_mask.asm
 +        src/x86/msac.asm
 +        src/x86/pal.asm
 +        src/x86/refmvs.asm
 +        src/x86/itx_avx512.asm
 +        src/x86/cdef_avx2.asm
++        src/x86/cdef_avx512.asm
 +        src/x86/itx_avx2.asm
 +        src/x86/cdef_sse.asm
 +        src/x86/itx_sse.asm
 +    )
 +    if(DAV1D_HAVE_8BPC)
 +        list(APPEND DAV1D_ASM_SOURCES
-+            src/x86/cdef_avx512.asm
 +            src/x86/filmgrain_avx512.asm
 +            src/x86/ipred_avx512.asm
 +            src/x86/loopfilter_avx512.asm

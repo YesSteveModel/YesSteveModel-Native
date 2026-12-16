@@ -2,6 +2,10 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <optional>
+
+#include <proto/storage/storage.proto.enums.h>
 
 namespace ysm::storage {
 
@@ -12,14 +16,29 @@ struct CacheLocation {
     std::string instance;
     bool operator==(const CacheLocation&) const = default;
 };
-struct CacheFile {
+
+struct ExactFile {
     CacheLocation location;
-    std::string metadata;
+    std::string content_hash;
 };
 
-enum class ArtifactKind : std::int32_t { kMetadata = 2, kChunk = 3, kPreview = 4 };
+using CacheMatch = std::optional<ExactFile>;
 
-enum class ReferenceState : std::int32_t { kReferenced, kUnreferenced, kUnknown };
+struct ExactPublication {
+    std::string_view key;
+    CacheLocation location;
+    std::string_view content_hash;
+};
+
+using ArtifactKind = proto::storage::StorageArtifactKind;
+
+struct SourceReference {
+    std::string_view source;
+    std::string_view model;
+    std::string_view container;
+};
+
+using ReferenceState = proto::storage::StorageReferenceState;
 struct ContentReferences {
     ReferenceState state;
     std::int64_t domains = 0;

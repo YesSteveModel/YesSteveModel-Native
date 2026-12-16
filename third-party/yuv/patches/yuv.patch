@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 83211a2..974be80 100644
+index 6bb297a..32cd00b 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -230,9 +230,12 @@ endif()
+@@ -247,9 +247,12 @@ endif()
  
  # this creates the static library (.a)
  add_library( ${ly_lib_static} STATIC ${ly_lib_parts})
@@ -16,7 +16,7 @@ index 83211a2..974be80 100644
  set_target_properties( ${ly_lib_shared} PROPERTIES PREFIX "lib" )
  if(WIN32)
 diff --git a/include/libyuv/row.h b/include/libyuv/row.h
-index e189d9d..294c9ec 100644
+index 913454f..1fbd48c 100644
 --- a/include/libyuv/row.h
 +++ b/include/libyuv/row.h
 @@ -18,6 +18,8 @@
@@ -28,7 +28,7 @@ index e189d9d..294c9ec 100644
  #ifdef __cplusplus
  namespace libyuv {
  extern "C" {
-@@ -1232,19 +1234,19 @@ struct ArgbConstants {
+@@ -2067,19 +2069,19 @@ struct ArgbConstants {
    size_t var##_mem_size = (size); /* NOLINT */                             \
    void* var##_mem = (var##_mem_size > SIZE_MAX - 63)                       \
                          ? NULL                                             \
@@ -52,7 +52,7 @@ index e189d9d..294c9ec 100644
  
  #if defined(__APPLE__) || defined(__x86_64__) || defined(__llvm__)
 diff --git a/source/convert_to_argb.cc b/source/convert_to_argb.cc
-index bc699b6..d8611dd 100644
+index 8b7af34..850fcff 100644
 --- a/source/convert_to_argb.cc
 +++ b/source/convert_to_argb.cc
 @@ -23,6 +23,8 @@
@@ -65,11 +65,11 @@ index bc699b6..d8611dd 100644
  namespace libyuv {
  extern "C" {
 diff --git a/source/convert_to_i420.cc b/source/convert_to_i420.cc
-index 67f78b1..6d47b2e 100644
+index ed28510..721c4fc 100644
 --- a/source/convert_to_i420.cc
 +++ b/source/convert_to_i420.cc
-@@ -21,6 +21,8 @@
- #include "libyuv/row.h"
+@@ -19,6 +19,8 @@
+ #include "libyuv/planar_functions.h"
  #include "libyuv/video_common.h"
  
 +#include <mimalloc-override.h>
@@ -78,25 +78,12 @@ index 67f78b1..6d47b2e 100644
  namespace libyuv {
  extern "C" {
 diff --git a/source/scale_argb.cc b/source/scale_argb.cc
-index dd9df36..e8e4d14 100644
+index b05f5ed..37742b0 100644
 --- a/source/scale_argb.cc
 +++ b/source/scale_argb.cc
 @@ -22,6 +22,8 @@
  #include "libyuv/scale_argb.h"
  #include "libyuv/scale_row.h"
- 
-+#include <mimalloc-override.h>
-+
- #ifdef __cplusplus
- namespace libyuv {
- extern "C" {
-diff --git a/source/scale_rgb.cc b/source/scale_rgb.cc
-index 0a2f2f6..31aa181 100644
---- a/source/scale_rgb.cc
-+++ b/source/scale_rgb.cc
-@@ -22,6 +22,8 @@
- #include "libyuv/scale_argb.h"
- #include "libyuv/scale_rgb.h"
  
 +#include <mimalloc-override.h>
 +

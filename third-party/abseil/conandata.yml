@@ -7,7 +7,7 @@ patches:
   - patch_file: patches/20260817.0-0001-android-identity.patch
   - patch_file: patches/20260817.0-0002-sysinfo-mimalloc.patch
 requirements:
-  - mimalloc/3.6.0@ysm/stable
+  - mimalloc/3.7.2@ysm/stable
 build:
   global_link_targets:
     - mimalloc-static

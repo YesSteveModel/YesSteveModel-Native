@@ -1,10 +1,10 @@
 sources:
-  0.9.8:
+  0.10.0:
     url: https://github.com/Neargye/magic_enum
-    tag: v0.9.8
-    commit: 1384769c66bd16ec9bb1353f45fe8ec8ccc12dbd
+    tag: v0.10.0
+    commit: 8b69251a96d755dc9364fdf31c0f4056efdad365
 patches:
-  0.9.8: []
+  0.10.0: []
 requirements: []
 build:
   options: {}

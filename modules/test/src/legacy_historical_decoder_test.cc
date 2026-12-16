@@ -164,7 +164,8 @@ void WriteGeo(FixtureWriter& writer, std::uint32_t version,
     }
 }
 
-void WriteModelProperties(FixtureWriter& writer, std::uint32_t version) {
+void WriteModelProperties(FixtureWriter& writer, std::uint32_t version,
+                          bool force_culling = false) {
     writer.Float(0.7F);
     writer.Float(0.7F);
     WriteEmptyStringMap(writer);
@@ -179,7 +180,7 @@ void WriteModelProperties(FixtureWriter& writer, std::uint32_t version) {
         writer.Bool(false);
     }
     if (version >= 13) {
-        writer.Bool(false);
+        writer.Bool(force_culling);
     }
     if (version >= 14) {
         writer.Bool(false);
@@ -252,7 +253,9 @@ void WriteCurrent(FixtureWriter& writer, std::uint32_t version,
                   std::string_view hash, bool half_float,
                   std::string_view parent, bool nonfinite,
                   bool infinite_animation_length,
-                  std::span<const SoundFixture> sounds = {}) {
+                  std::span<const SoundFixture> sounds = {},
+                  std::uint32_t origin_version = 0,
+                  bool force_culling = false) {
     writer.VarU32(static_cast<std::uint32_t>(sounds.size()));
     for (const auto& sound : sounds) {
         writer.String(sound.name);
@@ -275,13 +278,13 @@ void WriteCurrent(FixtureWriter& writer, std::uint32_t version,
                 infinite_animation_length);
     writer.String(hash);
     writer.VarU32(0);  // metadata
-    WriteModelProperties(writer, version);
+    WriteModelProperties(writer, version, force_culling);
     writer.VarU32(0);  // author avatars
     if (version >= 20) {
         writer.VarU32(0);  // GUI images
     }
     if (version >= 27) {
-        writer.VarU32(0);  // origin version
+        writer.VarU32(origin_version);
     }
     writer.VarU32(0);  // export info
     writer.String("");
@@ -630,6 +633,37 @@ TEST(LegacyHistoricalDecoderTest, AcceptsEveryHistoricalVersion) {
         EXPECT_EQ(result->version, version);
         EXPECT_EQ(result->info.hash, kModelHash);
     }
+}
+
+TEST(LegacyHistoricalDecoderTest, ProjectsContainerVersionForMissingOrZeroOrigin) {
+    for (std::uint32_t version = 1; version <= 32; ++version) {
+        SCOPED_TRACE(version);
+        const auto fixture = MakeFixture(version);
+        auto decoded = Decode(fixture);
+        ASSERT_TRUE(decoded.ok()) << decoded.status();
+        const auto converted = conversion::Convert(std::move(*decoded), fixture.size());
+        ASSERT_TRUE(converted.ok()) << converted.status();
+        const auto manifest =
+            ParsePayload<proto::manifest::Manifest>(converted->payloads.front());
+        EXPECT_EQ(manifest.info.properties.origin_ver, std::to_string(version));
+    }
+}
+
+TEST(LegacyHistoricalDecoderTest, ExplicitOriginSurvivesNewerContainer) {
+    FixtureWriter writer;
+    writer.FixedU32(27);
+    WriteCurrent(writer, 27, kModelHash, false, {}, false, false, {}, 17, true);
+    const auto fixture = std::move(writer).Finish();
+    auto decoded = Decode(fixture);
+    ASSERT_TRUE(decoded.ok()) << decoded.status();
+    const auto converted = conversion::Convert(std::move(*decoded), fixture.size());
+    ASSERT_TRUE(converted.ok()) << converted.status();
+    const auto manifest =
+        ParsePayload<proto::manifest::Manifest>(converted->payloads.front());
+    EXPECT_EQ(manifest.info.properties.origin_ver, "17");
+    ASSERT_EQ(manifest.render_targets.size(), 1);
+    EXPECT_TRUE(manifest.render_targets.front().settings.force_culling);
+    EXPECT_EQ(converted->metadata.inner_version, 27);
 }
 
 TEST(LegacyHistoricalDecoderTest, MaterializesDefaultWheelAnimations) {

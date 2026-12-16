@@ -199,22 +199,13 @@ absl::StatusOr<jobject> NewResult(JNIEnv_* env,
 }
 
 absl::StatusOr<jobject> Normalize(JNIEnv_* env, jobject source,
-                                  jlong source_flags, jint role, jint serial,
+                                  jint role, jint serial,
                                   jobject cancelled) {
     if (source == nullptr || cancelled == nullptr || role < 0 || role > 1) {
         return absl::InvalidArgumentError(
             "Invalid audio normalization arguments");
     }
-    const auto [size, offset, type] =
-        java::BufferInputFlags::unpack(source_flags);
-    static_cast<void>(size);
-    static_cast<void>(offset);
-    if (type != java::BufferType::kDirect) {
-        return absl::InvalidArgumentError(
-            "Audio normalization requires a direct source buffer");
-    }
-    YSM_DECLARE_OR_RETURN(
-        bytes, java::BufferInput<true>::Get(env, source, source_flags));
+    YSM_DECLARE_OR_RETURN(bytes, java::GetDirectBuffer(env, source));
     auto cancel_class = java::LocalRef(env, env->GetObjectClass(cancelled));
     if (!cancel_class || env->ExceptionCheck()) {
         return PendingException("cancellation token");
@@ -242,10 +233,10 @@ absl::StatusOr<jobject> Normalize(JNIEnv_* env, jobject source,
 }  // namespace
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/sound/AudioNormalizer;nNormalize(Ljava/lang/"
-    "Object;JIILjava/util/concurrent/atomic/AtomicBoolean;)Lcom/elfmcys/ysm/"
+    "Lcom/elfmcys/ysm/natives/sound/AudioNormalizer;nNormalize(Ljava/nio/"
+    "ByteBuffer;IILjava/util/concurrent/atomic/AtomicBoolean;)Lcom/elfmcys/ysm/"
     "natives/sound/AudioNormalizer$Output;",
-    (source, source_flags, role, serial, cancelled)) {
-    return Normalize(env, source, source_flags, role, serial, cancelled);
+    (source, role, serial, cancelled)) {
+    return Normalize(env, source, role, serial, cancelled);
 }
 }  // namespace ysm::lib::sound

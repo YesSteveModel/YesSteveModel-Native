@@ -1,5 +1,7 @@
 #include "decoder.h"
 
+#include <absl/container/flat_hash_set.h>
+
 #include <algorithm>
 #include <bit>
 #include <cstddef>
@@ -7,7 +9,6 @@
 #include <limits>
 #include <optional>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -28,7 +29,7 @@ constexpr std::uint32_t kCubeFaceLimit = 6;
 
 #define YSM_LEGACY_TRY(...)   \
     do {                      \
-        if (!(__VA_ARGS__)) { \
+        if (!(__VA_ARGS__)) [[unlikely]] { \
             return false;     \
         }                     \
     } while (false)
@@ -269,7 +270,7 @@ bool ReadMap(auto& context, OrderedMap<Key, Value>& values, KeyReader read_key,
     std::uint32_t count{};
     YSM_LEGACY_TRY(ReadVarU32(context, count));
     values.clear();
-    std::unordered_set<Key> keys;
+    absl::flat_hash_set<Key> keys;
     for (std::uint32_t index = 0; index < count; ++index) {
         Key key;
         YSM_LEGACY_TRY(read_key(key));
@@ -775,7 +776,7 @@ bool ReadCommonSoundMap(
     std::uint32_t count{};
     YSM_LEGACY_TRY(ReadVarU32(context, count));
     values.clear();
-    std::unordered_set<std::string> keys;
+    absl::flat_hash_set<std::string> keys;
     for (std::uint32_t index = 0; index < count; ++index) {
         std::string key;
         YSM_LEGACY_TRY(ReadString(context, key));
@@ -799,7 +800,7 @@ bool ReadLegacySoundMap(auto& context,
     std::uint32_t count{};
     YSM_LEGACY_TRY(ReadVarU32(context, count));
     values.clear();
-    std::unordered_set<std::string> keys;
+    absl::flat_hash_set<std::string> keys;
     for (std::uint32_t index = 0; index < count; ++index) {
         std::string key;
         YSM_LEGACY_TRY(ReadString(context, key));
@@ -956,7 +957,7 @@ bool ParseModelProperties(auto& context, ModelProperties& value) {
         YSM_LEGACY_TRY(ReadBool(context, value.render_layers_first));
     }
     if (context.version >= 13) {
-        YSM_LEGACY_TRY(ReadBool(context, value.all_cutout));
+        YSM_LEGACY_TRY(ReadBool(context, value.force_culling));
     }
     if (context.version >= 14) {
         YSM_LEGACY_TRY(ReadBool(context, value.disable_preview_rotation));

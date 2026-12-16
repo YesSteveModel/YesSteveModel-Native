@@ -197,20 +197,15 @@ YSM_JNI_ENTRY(
     YSM_DECLARE_OR_RETURN(layout,
                           GetPartitionLayout(*state, render_bone_indices));
 
-    YSM_DECLARE_OR_RETURN(
-        dst_array,
-        java::CriticalIntArray<false>::Get(
-            env, dst_array_obj));
-
-    if (auto required_size = static_cast<jint>(header_int_count + cube_int_count);
-        dst_array.size() < required_size) {
-        // env->DeleteLocalRef(dst_array_obj);
+    const auto required_size =
+        static_cast<jint>(header_int_count + cube_int_count);
+    if (dst_array_obj == nullptr || env->GetArrayLength(dst_array_obj) < required_size) {
         dst_array_obj = env->NewIntArray(required_size);
-        YSM_ASSIGN_OR_RETURN(
-            dst_array,
-            java::CriticalIntArray<false>::Get(
-                env, dst_array_obj));
-        }
+        YSM_ASSERT(dst_array_obj != nullptr,
+                   absl::ResourceExhaustedError("Cannot allocate cube info."));
+    }
+    YSM_DECLARE_OR_RETURN(
+        dst_array, java::CriticalIntArray<false>::Get(env, dst_array_obj));
 
     // All per-bone headers precede cube ranges. Ranges are ordered by render
     // bone, then cutout, cutout-no-culling, translucent and translucent-culling.

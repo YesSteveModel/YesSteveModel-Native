@@ -6,7 +6,7 @@ patches:
   "1.3.6":
   - patch_file: patches/ogg.patch
 requirements:
-- mimalloc/3.6.0@ysm/stable
+- mimalloc/3.7.2@ysm/stable
 build:
   global_link_targets:
   - mimalloc-static

@@ -22,7 +22,7 @@ index 5c3877a..9ba33d9 100644
 -check_avif_option(AVIF_LIBYUV TARGET yuv::yuv PKG_NAME libyuv)
 +if (AVIF_LIBYUV)
 +    set(AVIF_LIBYUV_ENABLED ON)
-+    set(LIBYUV_VERSION 1974)
++    set(LIBYUV_VERSION 1991)
 +endif ()
  if(AVIF_LIBYUV_ENABLED)
      # libyuv 1755 exposed all of the I*Matrix() functions, which libavif relies on.

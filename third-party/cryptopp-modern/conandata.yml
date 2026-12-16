@@ -1,0 +1,25 @@
+sources:
+  "2026.12.0":
+    url: https://github.com/cryptopp-modern/cryptopp-modern
+    tag: "2026.12.0"
+    commit: f62f71a598f1b184ad0de063f5f9b791bca25456
+patches:
+  "2026.12.0":
+    - patch_file: patches/toolchain.patch
+    - patch_file: patches/mimalloc.patch
+requirements:
+  - mimalloc/3.7.2@ysm/stable
+build:
+  global_link_targets:
+    - mimalloc-static
+  options:
+    CRYPTOPP_BUILD_SHARED: false
+    CRYPTOPP_BUILD_STATIC: true
+    CRYPTOPP_BUILD_TESTING: false
+    CRYPTOPP_INSTALL: true
+    CRYPTOPP_USE_OPENMP: false
+  install: true
+package:
+  cmake_file_name: cryptopp-modern
+  cmake_target_name: cryptopp-modern::cryptopp
+  libs: [cryptopp]

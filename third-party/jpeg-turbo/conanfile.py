@@ -8,7 +8,7 @@ class JpegTurboConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
     name = "jpeg-turbo"
-    version = "3.2.0"
+    version = "3.2.1"
     license = ""
     package_type = "static-library"
 

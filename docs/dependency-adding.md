@@ -57,7 +57,7 @@ patches:
   "1.0.0":
     - patch_file: patches/example-mimalloc.patch
 requirements:
-  - mimalloc/3.6.0@ysm/stable
+  - mimalloc/3.7.2@ysm/stable
 build:
   global_link_targets:
     - mimalloc-static
@@ -153,7 +153,7 @@ Git 源码引用优先使用所需版本的 tag；没有合适 tag 时，再在 
 | `patches.<version>[].strip` / `fuzz` | 可选 | 默认 `0` / `false`；分别控制额外剥离路径层数和模糊匹配。普通 Git diff 保持默认值。 |
 | `patches.<version>[].patch_description` / `patch_type` | 可选 | 仅用于补丁日志；文件补丁默认描述为文件路径、类型为 `file`。 |
 | `requirements` | 可选 | 默认 `[]`；每项为引用字符串，或下述对象。所引用的项目配方也必须已由 setup 导出。 |
-| `requirements[].ref` | 条件必选 | 使用对象形式时必填，例如 `mimalloc/3.6.0@ysm/stable`。 |
+| `requirements[].ref` | 条件必选 | 使用对象形式时必填，例如 `mimalloc/3.7.2@ysm/stable`。 |
 | `requirements[].skip_os` | 可选 | 对象形式的排除平台列表，默认 `[]`；当前目标命中时不添加该依赖。 |
 
 补丁项交给 Conan 的 `apply_conandata_patches` 处理，补丁中的 `a/`、`b/` 前缀保持 Git diff 默认格式。Conan 也接受可选的 `patch_string` 代替文件，或不分版本的 patches 列表；本项目统一使用版本映射与 Git patch 文件。`patch_user` 不会由公共配方自动执行，其他补丁元数据不会替代实际补丁内容。
@@ -309,7 +309,7 @@ def package_info(self):
 
 对生产依赖，实际代码已将平台分配器调用替换为 `mi_*`（显式替换或通过 `mimalloc-override.h` 映射）时，才需要注入 mimalloc package 和 target。未发生这种替换时，不因它是 YSM 依赖、使用 CMake 或已有其他源码 patch 就添加 mimalloc。
 
-满足上述条件的静态库，在**该依赖自身**的 `conandata.yml` 中向 `requirements` 加入 `mimalloc/3.6.0@ysm/stable`，向 `build.global_link_targets` 加入 `mimalloc-static`；完整写法见本页静态库示例。合并到已有列表并保留其他依赖和选项，mimalloc 版本与根项目配方保持一致。
+满足上述条件的静态库，在**该依赖自身**的 `conandata.yml` 中向 `requirements` 加入 `mimalloc/3.7.2@ysm/stable`，向 `build.global_link_targets` 加入 `mimalloc-static`；完整写法见本页静态库示例。合并到已有列表并保留其他依赖和选项，mimalloc 版本与根项目配方保持一致。
 
 `requirements` 将 mimalloc 纳入 Conan 依赖图；`build.global_link_targets` 经公共配方和 CMake hook 把 `mimalloc-static` 注入该依赖工程，使后续 target 获得其头文件与链接要求。无需为每个上游 CMake target 单独添加 mimalloc。
 

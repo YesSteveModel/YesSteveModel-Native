@@ -8,6 +8,6 @@ class MagicEnumConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
     name = "magic_enum"
-    version = "0.9.8"
+    version = "0.10.0"
     license = ""
     package_type = "header-library"

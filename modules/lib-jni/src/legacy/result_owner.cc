@@ -1,9 +1,10 @@
 #include "result_owner.h"
 
+#include <absl/container/flat_hash_set.h>
+
 #include <algorithm>
 #include <limits>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 
 #include <buffer.h>
@@ -140,7 +141,7 @@ absl::Status ValidateCanonicalOrder(const std::vector<Payload>& payloads) {
                    "Payloads do not begin with Manifest and StringData"));
     int phase = 0;
     std::uint32_t next_blob_id = 1;
-    std::unordered_set<std::string> model_names;
+    absl::flat_hash_set<std::string> model_names;
     bool saw_thumb_button = false;
     bool saw_thumb_icon = false;
     for (std::size_t index = 0; index < payloads.size(); ++index) {

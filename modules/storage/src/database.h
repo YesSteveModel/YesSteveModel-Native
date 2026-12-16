@@ -4,12 +4,14 @@
 #include <concepts>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <absl/container/flat_hash_map.h>
 #include <SQLiteCpp/SQLiteCpp.h>
@@ -17,15 +19,14 @@
 #include <c_string_view.h>
 #include <cancellation.h>
 #include <storage/result.h>
+#include <storage/database_file.h>
 
 namespace ysm::storage::detail {
 
 enum class FailureLog { kWarning, kDebug };
 
 struct Layout {
-    std::string_view filename;
-    int role;  // Persisted in application_id. Keep existing assignments stable.
-    int epoch;  // Zero requires an exact revision and omits storage_meta.
+    DatabaseFile file;
     int revision;
     std::string_view journal_mode;
     std::string_view schema;
@@ -60,15 +61,15 @@ private:
 };
 
 void CheckKey(std::string_view key);
-void CheckPayload(std::string_view first, std::string_view second = {});
 std::filesystem::path NativePath(const std::filesystem::path& path);
-void CheckLocation(const std::filesystem::path& path, bool may_create);
-std::string Blob(SQLite::Statement& query, int column);
+void CheckLocation(const std::filesystem::path& path, bool may_create, bool scoped = false);
+std::string Utf8Text(SQLite::Statement& query, int column);
 std::string Text(SQLite::Statement& query, int column);
 std::int64_t EventTime(SQLite::Statement& query, int column);
 void BindText(SQLite::Statement& query, int position, std::string_view text);
 void BindBlob(SQLite::Statement& query, int position, std::string_view value);
 int Scalar(SQLite::Database& db, std::string_view sql);
+void RequireWrites(SQLite::Statement& query, std::size_t count);
 
 struct Column {
     std::string_view name;
@@ -79,7 +80,7 @@ struct Column {
 
 void RequireLayout(bool valid, std::string_view diagnostic);
 void CheckTable(SQLite::Database& db, std::string_view table, std::initializer_list<Column> columns,
-    bool exact = false);
+    bool exact = false, bool without_rowid = false);
 
 std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& path,
     const Layout& layout, Wait& wait, SchemaCommitted schema_committed,
@@ -98,8 +99,12 @@ Result& Header(T& result) {
 
 class Connection {
 public:
-    Connection(std::unique_ptr<SQLite::Database> db, std::filesystem::path path);
+    Connection(std::unique_ptr<SQLite::Database> db, std::filesystem::path path, bool scoped);
     SQLite::Statement& Query(std::string_view sql);
+    // SQL fragments are fixed program text. The caller binds each slice and owns the transaction.
+    void Batches(std::size_t rows, std::string_view prefix, std::string_view tuple, std::string_view suffix,
+        const CancellationState& cancelled,
+        absl::FunctionRef<void(SQLite::Statement&, std::size_t offset, std::size_t count)> execute);
     void Exec(std::string_view sql);
     void BeginWrite();
     void CommitWrite();
@@ -118,7 +123,7 @@ public:
         {
             Hooks hooks(*db_, wait);
             try {
-                CheckLocation(path_, false);
+                CheckLocation(path_, false, scoped_);
                 output = function(*this);
             } catch (const SQLite::Exception& exception) {
                 output = Failed<T>(Exception(exception, &wait, failure_log));
@@ -147,7 +152,9 @@ private:
 
     std::unique_ptr<SQLite::Database> db_;
     std::filesystem::path path_;
+    bool scoped_;
     absl::flat_hash_map<std::string_view, std::unique_ptr<SQLite::Statement>> statements_;
+    std::vector<std::reference_wrapper<SQLite::Statement>> used_;
     WriteState write_state_ = WriteState::kNone;
 };
 

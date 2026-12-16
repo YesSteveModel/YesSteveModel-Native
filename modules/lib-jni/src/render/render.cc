@@ -19,8 +19,8 @@ YSM_BIT_PACK(PackedLightAndOverlay, jlong,
 }  // namespace
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/render/NativeRenderer;nRender([IJIJJIJIJJ)I",
-    (fallback, vertex_address, byte_capacity, mat_ptr, model_state_ptr,
+    "Lcom/elfmcys/ysm/natives/render/NativeRenderer;nRender(JIJJIJIJJ)I",
+    (vertex_address, byte_capacity, mat_ptr, model_state_ptr,
      vertex_count, light_and_overlay, color, flags, iris_entity_id)) {
     YSM_DECLARE_OR_RETURN(
         model_state,
@@ -39,23 +39,12 @@ YSM_JNI_ENTRY(
     const auto [context, vertex_kind] =
         PackedRenderFlags::unpack(flags);
     YSM_BIT_ENUM_VALIDATE(context, vertex_kind);
-    BufferView vertex_buffer;
-    // ReSharper disable once CppTooWideScope
-    java::CriticalIntArray<false> vertex_buffer_array;
-    if (fallback == nullptr) {
-        // The host reserved this range and retains its backing until all workers return.
-        vertex_buffer = {
-            reinterpret_cast<Byte*>(static_cast<uintptr_t>(vertex_address)),
-            static_cast<size_t>(byte_capacity)};
-    } else {
-        YSM_ASSIGN_OR_RETURN(
-            vertex_buffer_array,
-            java::CriticalIntArray<false>::Get(
-                env, fallback));
-        vertex_buffer = {
-            reinterpret_cast<Byte*>(vertex_buffer_array.data()),
-            vertex_buffer_array.size() * 4};
-    }
+    // Both host and fallback ranges stay live until all workers return.
+    YSM_ASSERT(vertex_address != 0 && byte_capacity >= 0,
+               absl::InvalidArgumentError("Invalid vertex output range."));
+    BufferView vertex_buffer{
+        reinterpret_cast<Byte*>(static_cast<uintptr_t>(vertex_address)),
+        static_cast<size_t>(byte_capacity)};
 
     const auto [overlay, light] =
         PackedLightAndOverlay::unpack(light_and_overlay);

@@ -21,6 +21,7 @@ target_link_libraries(ysm-legacy
         ysm-core
         ysm-codec
         PRIVATE
+        absl::flat_hash_set
         ysm-proto
         libzstd_static
-        cryptopp)
+        cryptopp-modern::cryptopp)

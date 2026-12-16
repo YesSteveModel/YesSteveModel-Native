@@ -1,9 +1,9 @@
 sources:
-  "0.14.1":
+  "0.15.0":
     url: https://github.com/wolfpld/tracy
-    tag: v0.14.1
+    tag: v0.15.0
 patches:
-  "0.14.1":
+  "0.15.0":
   - patch_file: patches/tracy-mimalloc.patch
 build:
   global_link_targets:

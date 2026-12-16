@@ -1,14 +1,17 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <ylt/struct_pb.hpp>
 
+#include "c_string_view.h"
 #include "cpu.h"
 #include "gfx/bake/baked_model.h"
 #include "gfx/bake/baked_serializer.h"
@@ -182,7 +185,7 @@ TEST(BakedModelTest, LegacyFlags) {
     auto full_cube_data = SerializeSingleCube(MakeSixFaceCube(1.0f));
     auto forced = gfx::bake::BakeModel(
         StrBuf(full_cube_data), texture,
-        {.origin_ver = 29, .force_culling = true, .force_translucent = false});
+        {.origin_ver = 18, .force_culling = true, .force_translucent = false});
     ASSERT_TRUE(forced.ok()) << forced.status();
     auto forced_baked = gfx::bake::SerializeBakedModel(**forced);
     auto forced_model = gfx::bake::ReadBakedModel(forced_baked);
@@ -194,6 +197,151 @@ TEST(BakedModelTest, LegacyFlags) {
                   .cube_attr[0]
                   .quad_count_after_culling,
               3);
+}
+
+TEST(BakedModelTest, LegacyForceCullingChangesMaterialButKeepsGeometryCulling) {
+    InitCpuInfo();
+#ifdef YSM_X64
+    const auto previous = simd::kSupported;
+    simd::Mock(simd::Type::SSE41);
+    const auto restore = ScopeGuard([&] { simd::Mock(previous); });
+#endif
+    std::array<gfx::bake::Pixel, 4> pixels{};
+    pixels[0].a = 255;
+    gfx::bake::Texture texture(pixels.data(), 2, 2);
+    const auto full = SerializeSingleCube(MakeSixFaceCube(1.0f));
+    const auto partial = SerializeSingleCube(MakeQuad(1.0f));
+    const gfx::bake::BakeModelOptions legacy{
+        .origin_ver = 17, .force_culling = true};
+    for (const uint8_t alpha : {0, 128}) {
+        pixels[3].a = alpha;
+        auto baked = gfx::bake::BakeModel(StrBuf(full), texture, legacy);
+        ASSERT_TRUE(baked.ok()) << baked.status();
+        const auto& cubes = (*baked)->Cubes<simd::Width::B128>();
+        ASSERT_EQ(cubes.cutout.size(), 1);
+        EXPECT_EQ(cubes.cutout[0].cube_attr[0].quad_count_after_culling, 3);
+        EXPECT_TRUE(cubes.translucent_culling.empty());
+        EXPECT_FALSE((*baked)->Bones().list[0].solid);
+
+        auto plane = gfx::bake::BakeModel(StrBuf(partial), texture, legacy);
+        ASSERT_TRUE(plane.ok()) << plane.status();
+        EXPECT_EQ((*plane)->Cubes<simd::Width::B128>().cutout_no_culling.size(), 1);
+
+        auto disabled = legacy;
+        disabled.force_culling = false;
+        auto normal = gfx::bake::BakeModel(StrBuf(full), texture, disabled);
+        ASSERT_TRUE(normal.ok()) << normal.status();
+        EXPECT_EQ((*normal)->Cubes<simd::Width::B128>().translucent.size(), 1);
+    }
+    pixels[0].a = pixels[3].a = 0;
+    auto empty = gfx::bake::BakeModel(StrBuf(full), texture, legacy);
+    ASSERT_TRUE(empty.ok()) << empty.status();
+    EXPECT_TRUE((*empty)->Cubes<simd::Width::B128>().cutout.empty());
+    auto skin = legacy;
+    skin.force_translucent = true;
+    auto dynamic = gfx::bake::BakeModel(StrBuf(full), texture, skin);
+    ASSERT_TRUE(dynamic.ok()) << dynamic.status();
+    EXPECT_EQ((*dynamic)->Cubes<simd::Width::B128>().translucent_culling.size(), 1);
+}
+
+TEST(BakedModelTest, InvertedShellKeepsFiveFacesAcrossForceCullingModes) {
+    InitCpuInfo();
+    auto cube = MakeSixFaceCube(1.0f);
+    // Negate all three dimensions without changing the authored normals.
+    cube.pos.clear();
+    for (int corner = 0; corner < 8; ++corner) {
+        for (int bit : {4, 2, 1}) {
+            cube.pos.push_back((corner & bit) ? -1.0f : 1.0f);
+        }
+    }
+    cube.pos_indices = {3, 2, 0, 1, 6, 7, 5, 4, 2, 6, 4, 0,
+                        7, 3, 1, 5, 3, 7, 6, 2, 0, 4, 5, 1};
+    cube.normal = {-1, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 1, 0, 1, 0, 0, -1, 0};
+    const auto bytes = SerializeSingleCube(std::move(cube));
+    const gfx::bake::Pixel pixel{255, 255, 255, 128};
+    using Options = gfx::bake::BakeModelOptions;
+    for (const auto& [options, cutout] : {
+             std::pair{Options{.origin_ver = 17}, false},
+             std::pair{Options{.origin_ver = 18, .force_culling = true}, false},
+             std::pair{Options{.origin_ver = 17, .force_culling = true}, true}}) {
+        SCOPED_TRACE(std::format("force={} origin={}", options.force_culling,
+                                 options.origin_ver));
+        auto baked = gfx::bake::BakeModel(
+            StrBuf(bytes), gfx::bake::Texture(&pixel, 1, 1), options);
+        ASSERT_TRUE(baked.ok()) << baked.status();
+        auto serialized = gfx::bake::SerializeBakedModel(**baked);
+        auto restored = gfx::bake::ReadBakedModel(serialized);
+        ASSERT_TRUE(restored.ok()) << restored.status();
+        const std::shared_ptr<gfx::bake::BakedModel> model(std::move(*restored));
+        const auto& bone = model->Bones().list[0];
+        const auto& part = cutout ? bone.cutout : bone.translucent_culling;
+        EXPECT_EQ(part.full_vertex_count, 24);
+        EXPECT_EQ(part.culling_vertex_count, 20);
+
+        std::array<gfx::renderer::BoneAttribute, 1> attributes{};
+        std::ranges::fill(attributes[0].scale, 1.0f);
+        attributes[0].transparency_glow = 0xff40;
+        gfx::renderer::ModelState state;
+        auto extracted = state.Extract(simd::GenericTag{}, model, attributes, 1);
+        ASSERT_TRUE(extracted.ok()) << extracted.status();
+        gfx::renderer::RenderParameters params{};
+        glm_mat4_identity(params.model);
+        glm_mat4_identity(params.view);
+        glm_mat4_identity(params.projection);
+        glm_mat3_identity(params.normal);
+        // A camera on +Z sees the far wall and all four sides of the shell.
+        params.view[3][2] = -4.0f;
+        params.projection[2][3] = -1.0f;
+        params.projection[3][3] = 0.0f;
+        params.ctx = gfx::renderer::RenderContext::kLevel;
+        params.color.packed = 0xffffffff;
+        using Vertex = gfx::renderer::vertex::VanillaVertex;
+        std::vector<Byte> output(extracted->vertex_count * Vertex::kSize);
+        auto status = gfx::renderer::Render(
+            output, gfx::renderer::VertexKind::kVanilla, state, params);
+        ASSERT_TRUE(status.ok()) << status;
+        const auto* vertices = reinterpret_cast<const Vertex*>(output.data());
+        int near_vertices = 0;
+        int far_vertices = 0;
+        for (size_t i = 0; i < extracted->vertex_count; ++i) {
+            const auto& vertex = vertices[i];
+            if (vertex.pos[2] == 0.0f) continue;
+            EXPECT_EQ(vertex.color >> 24, cutout ? 255 : 64);
+            near_vertices += vertex.pos[2] == 1.0f;
+            far_vertices += vertex.pos[2] == -1.0f;
+        }
+        EXPECT_EQ(near_vertices, 8);
+        EXPECT_EQ(far_vertices, 12);
+    }
+}
+
+TEST(BakedModelTest, CollapsedUvSamplesRightAndUpRegardlessOfOrigin) {
+    InitCpuInfo();
+    std::array<gfx::bake::Pixel, 4> pixels{};
+    pixels[1].a = 255;  // Only the upper-right pixel is visible.
+    const gfx::bake::Texture texture(pixels.data(), 2, 2);
+    const auto check = [&](float u, float v, std::array<float, 8> expected) {
+        auto cube = MakeQuad(1.0f);
+        cube.uv = {u, v, u, v, u, v, u, v};
+        const auto bytes = SerializeSingleCube(std::move(cube));
+        for (const uint16_t origin : {0, 6, 17, 18, 28, 29, 33}) {
+            SCOPED_TRACE(std::format("origin={} u={} v={}", origin, u, v));
+            auto baked = gfx::bake::BakeModel(StrBuf(bytes), texture,
+                                              {.origin_ver = origin});
+            ASSERT_TRUE(baked.ok()) << baked.status();
+            (*baked)->VisitCubes([&](const auto& cubes) {
+                ASSERT_EQ(cubes.cutout_no_culling.size(), 1);
+                const auto& group = cubes.cutout_no_culling.front();
+                const auto& uv = group.cube_attr[0].quad_attr[0].uv;
+                for (size_t i = 0; i < 4; ++i) {
+                    EXPECT_FLOAT_EQ(uv[i][0], expected[i * 2]);
+                    EXPECT_FLOAT_EQ(uv[i][1], expected[i * 2 + 1]);
+                }
+            });
+        }
+    };
+    check(0.5f, 0.5f, {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0.5f, 0});
+    check(1.0f, 0.0f, {0.5f, 0, 1, 0, 1, 0, 0.5f, 0});
 }
 
 TEST(BakedModelTest, SingleQuadVertexLayout) {
@@ -398,8 +546,10 @@ TEST(BakedModelTest, RejectsDuplicateBoneNamesIncludingEmpty) {
         }
         std::string protobuf;
         struct_pb::to_pb(model, protobuf);
-        EXPECT_EQ(gfx::bake::BakeModel(StrBuf(protobuf), texture, {}).status().code(),
-                  absl::StatusCode::kInvalidArgument);
+        const auto status = gfx::bake::BakeModel(StrBuf(protobuf), texture, {}).status();
+        EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+        EXPECT_TRUE(status.message().contains(std::format("Duplicate bone name \"{}\""_sv, name)));
+        EXPECT_TRUE(status.message().contains("bone[1] and bone[0]"_sv));
         EXPECT_EQ(gfx::bake::TryBakeModel(StrBuf(protobuf), texture, {}).code(),
                   absl::StatusCode::kInvalidArgument);
     }
@@ -427,33 +577,45 @@ TEST(BakedModelTest, RejectsInvalidHierarchyMetadata) {
         return model;
     };
     const auto expect_invalid =
-        [&](const proto::asset::model::data::GeoModel& model) {
+        [&](const proto::asset::model::data::GeoModel& model, std::string_view detail) {
         std::string protobuf;
         struct_pb::to_pb(model, protobuf);
-        EXPECT_EQ(
-            gfx::bake::BakeModel(StrBuf(protobuf), texture, {}).status().code(),
-            absl::StatusCode::kInvalidArgument);
+        const auto status = gfx::bake::BakeModel(StrBuf(protobuf), texture, {}).status();
+        EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+        EXPECT_TRUE(status.message().contains(detail)) << status;
     };
 
     auto model = make_model();
     model.bones[1].pivot[0] = std::numeric_limits<float>::quiet_NaN();
-    expect_invalid(model);
+    expect_invalid(model, "bone[1] \"child\" pivot"_sv);
+
+    model = make_model();
+    model.bones[0].rotate.pop_back();
+    expect_invalid(model, "bone[0] \"root\" rotate"_sv);
 
     model = make_model();
     model.bones[1].parent = "missing";
-    expect_invalid(model);
+    expect_invalid(model, "\"child\" references missing parent \"missing\""_sv);
 
     model = make_model();
     model.bones[0].parent = "root";
-    expect_invalid(model);
+    expect_invalid(model, "cycle at bone[0] \"root\" with parent \"root\""_sv);
 
     model = make_model();
     model.bones[0].parent = "child";
-    expect_invalid(model);
+    expect_invalid(model, "cycle at bone[0] \"root\" with parent \"child\""_sv);
+
+    // The first unreachable bone can be a descendant, outside the cycle.
+    model.bones[1].parent = "child";
+    expect_invalid(model, "cycle at bone[1] \"child\" with parent \"child\""_sv);
+
+    model = make_model();
+    model.bones[1].cubeCount = 1;
+    expect_invalid(model, "bone[1] \"child\" declares 1 cubes"_sv);
 
     proto::asset::model::data::GeoModel too_many;
     too_many.bones.resize(static_cast<size_t>(UINT16_MAX) + 2ULL);
-    expect_invalid(too_many);
+    expect_invalid(too_many, "Too many bones"_sv);
 
     gfx::bake::BakedModelBones corrupt_bones;
     corrupt_bones.sorted_bone_indices = {0};

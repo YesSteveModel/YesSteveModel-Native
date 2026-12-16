@@ -8,7 +8,7 @@ class MimallocConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
     name = "mimalloc"
-    version = "3.6.0"
+    version = "3.7.2"
     license = "MIT"
     package_type = "static-library"
 

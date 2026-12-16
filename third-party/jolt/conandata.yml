@@ -1,0 +1,56 @@
+sources:
+  "5.7.0":
+    url: https://github.com/jrouwe/JoltPhysics.git
+    tag: v5.7.0
+    commit: cf16769bb0ede9c45d57d06068ff0689e9702f5c
+patches:
+  "5.7.0":
+    - patch_file: patches/mimalloc.patch
+    - patch_file: patches/platform-build.patch
+    - patch_file: patches/update-errors.patch
+    - patch_file: patches/0003-dynamics.patch
+    - patch_file: patches/0005-loaded-angle-and-inertia.patch
+    - patch_file: patches/0007-pyramid-hard-limits.patch
+requirements:
+  - mimalloc/3.7.2@ysm/stable
+build:
+  subdir: Build
+  global_link_targets:
+    - mimalloc-static
+  options:
+    JPH_BUILD_SHARED_LIBS: false
+    OVERRIDE_CXX_FLAGS: false
+    INTERPROCEDURAL_OPTIMIZATION: false
+    FLOATING_POINT_EXCEPTIONS_ENABLED: false
+    CPP_EXCEPTIONS_ENABLED: true
+    ENABLE_ALL_WARNINGS: false
+    GENERATE_DEBUG_SYMBOLS: false
+    DISABLE_CUSTOM_ALLOCATOR: false
+    DOUBLE_PRECISION: false
+    USE_SSE4_1: false
+    USE_SSE4_2: false
+    USE_AVX: false
+    USE_AVX2: false
+    USE_AVX512: false
+    USE_LZCNT: false
+    USE_TZCNT: false
+    USE_F16C: false
+    USE_FMADD: false
+    DEBUG_RENDERER_IN_DEBUG_AND_RELEASE: false
+    DEBUG_RENDERER_IN_DISTRIBUTION: false
+    PROFILER_IN_DEBUG_AND_RELEASE: false
+    PROFILER_IN_DISTRIBUTION: false
+    ENABLE_OBJECT_STREAM: false
+    JPH_USE_DX12: false
+    JPH_USE_VK: false
+    JPH_USE_MTL: false
+    JPH_USE_CPU_COMPUTE: false
+    TARGET_UNIT_TESTS: false
+    TARGET_HELLO_WORLD: false
+    TARGET_PERFORMANCE_TEST: false
+    TARGET_SAMPLES: false
+    TARGET_VIEWER: false
+package:
+  cmake_file_name: Jolt
+  cmake_target_name: Jolt::Jolt
+  libs: [Jolt]

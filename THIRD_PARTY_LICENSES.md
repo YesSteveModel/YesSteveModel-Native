@@ -21,16 +21,17 @@ pinned sources in `third-party/*/conandata.yml`.
 | [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | 1.8.7 | CC0-1.0 OR Apache-2.0 OR [Apache-2.0 WITH LLVM-exception](https://github.com/BLAKE3-team/BLAKE3/blob/f3149ec5bb5449af877ba20377a11008ff499fa2/LICENSE_A2LLVM) |  |
 | [cglm](https://github.com/recp/cglm) | v0.9.7 | MIT |  |
 | [cpu_features](https://github.com/google/cpu_features) | v0.11.0 | Apache-2.0 |  |
-| [Crypto++](https://github.com/weidai11/cryptopp) | CRYPTOPP_8_9_0 | BSL-1.0 AND BSD-3-Clause | Includes public-domain portions. The [cryptopp-cmake wrapper at CRYPTOPP_8_9_0](https://github.com/abdes/cryptopp-cmake) is BSD-3-Clause. |
+| [Crypto++ Modern](https://github.com/cryptopp-modern/cryptopp-modern) | 2026.12.0 | [BSL-1.0 AND BSD-3-Clause](https://github.com/cryptopp-modern/cryptopp-modern/blob/f62f71a598f1b184ad0de063f5f9b791bca25456/LICENSE) | Includes public-domain portions. |
 | [JNI headers](third-party/jni/src) | local snapshot | [GPL-2.0-only WITH Classpath-exception-2.0](third-party/jni/src/jni.h) | `8.0.0` is a local recipe label; the exact upstream revision is not recorded. The headers contain license notices, but the standalone GPL and Classpath Exception texts are not stored in this repository. |
+| [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | v5.7.0 | [MIT](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/LICENSE) | The local recipe patches platform build flags and routes the default allocator through mimalloc. |
 | [libavif](https://github.com/AOMediaCodec/libavif) | v1.4.2 | BSD-2-Clause |  |
-| [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo) | 3.2.0 | [IJG](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/c85e6b905bf237038faa936dab160ebfc5da0344/LICENSE.md) AND BSD-3-Clause | See the upstream [IJG notice](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/c85e6b905bf237038faa936dab160ebfc5da0344/README.ijg); its binary attribution requirements apply to distributions that include this code. |
+| [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo) | 3.2.1 | [IJG](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/7b4993786d856cbccabfc0ed2f923ba000e326cc/LICENSE.md) AND BSD-3-Clause | See the upstream [IJG notice](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/7b4993786d856cbccabfc0ed2f923ba000e326cc/README.ijg); its binary attribution requirements apply to distributions that include this code. |
 | [libspng](https://github.com/randy408/libspng) | v0.7.4 | BSD-2-Clause |  |
 | [libwebp](https://github.com/webmproject/libwebp) | v1.6.0 | BSD-3-Clause | See upstream [PATENTS](https://github.com/webmproject/libwebp/blob/4fa21912338357f89e4fd51cf2368325b59e9bd9/PATENTS). |
-| [libyuv](https://github.com/lemenkov/libyuv) | 47ba8e2 | BSD-3-Clause | See upstream [PATENTS](https://github.com/lemenkov/libyuv/blob/47ba8e2160b71a7cf95c0720cd8944ab771e533e/PATENTS). |
+| [libyuv](https://github.com/lemenkov/libyuv) | 3883727 | BSD-3-Clause | See upstream [PATENTS](https://github.com/lemenkov/libyuv/blob/3883727f99e069481e9324d22b2912ad0d25e619/PATENTS). |
 | [LZMA SDK](https://github.com/sisong/lzma) | v26.02 | [LicenseRef-LZMA-SDK-Public-Domain](https://github.com/sisong/lzma/blob/e7cd7cab6da84a4567fd9216a641abedfa13f086/DOC/lzma-sdk.txt) | Upstream places the LZMA SDK in the public domain; no standard SPDX identifier precisely represents that statement. |
-| [magic_enum](https://github.com/Neargye/magic_enum) | v0.9.8 | MIT |  |
-| [mimalloc](https://github.com/microsoft/mimalloc) | v3.6.0 | MIT |  |
+| [magic_enum](https://github.com/Neargye/magic_enum) | v0.10.0 | MIT |  |
+| [mimalloc](https://github.com/microsoft/mimalloc) | v3.7.2 | MIT |  |
 | [minizip-ng](https://github.com/zlib-ng/minizip-ng) | 4.2.2 | Zlib |  |
 | [optional_ref](https://github.com/gharveymn/optional_ref) | 252f1fe | MIT |  |
 | [Opus](https://github.com/xiph/opus) | v1.6.1 | BSD-3-Clause |  |
@@ -38,21 +39,21 @@ pinned sources in `third-party/*/conandata.yml`.
 | [libvorbis](https://github.com/xiph/vorbis) | v1.3.7 | BSD-3-Clause | Decoder core only; `libvorbisfile` and the encoder interface are not packaged. |
 | [Proxy](https://github.com/ngcpp/proxy) | 4.1.0 | MIT |  |
 | [pystring](https://github.com/imageworks/pystring) | v1.2.0 | BSD-3-Clause |  |
-| [simdutf](https://github.com/simdutf/simdutf) | v9.4.0 | Apache-2.0 OR MIT | The package includes both upstream license texts. |
+| [simdutf](https://github.com/simdutf/simdutf) | v9.5.1 | Apache-2.0 OR MIT | The package includes both upstream license texts. |
 | [SpeexDSP](https://gitlab.xiph.org/xiph/speexdsp) | SpeexDSP-1.2.1 | BSD-3-Clause | Float resampler subset only. |
 | [SQLite](https://sqlite.org) | 3.53.4 bundled in SQLiteCpp | [LicenseRef-SQLite-Public-Domain](third-party/sqlitecpp/licenses/SQLite-Public-Domain.txt) | Private static build from the pinned SQLiteCpp commit; no separate download. The package includes the public-domain notice. |
 | [SQLiteCpp](https://github.com/SRombauts/SQLiteCpp) | df0a28ca9733f687ab7ce77f070c0df84368a45e (3.4.0) | MIT | Uses bundled SQLite with extension loading disabled; the package includes upstream LICENSE.txt. |
-| [Tracy](https://github.com/wolfpld/tracy) | v0.14.1 | BSD-3-Clause AND BSD-2-Clause AND MIT | Includes LZ4 and concurrentqueue (BSD-2-Clause), and SPSCQueue (MIT). The mimalloc patch disables rpmalloc. |
+| [Tracy](https://github.com/wolfpld/tracy) | v0.15.0 | BSD-3-Clause AND BSD-2-Clause AND MIT | Includes LZ4 and concurrentqueue (BSD-2-Clause), and SPSCQueue (MIT). The mimalloc patch disables rpmalloc. |
 | [yalantinglibs](https://github.com/alibaba/yalantinglibs) | 0.6.1 | Apache-2.0 | Upstream also provides a [NOTICE](https://github.com/alibaba/yalantinglibs/blob/8c1f2ea927a5a879046067a686599f825a370858/NOTICE). |
 | [zlib-ng](https://github.com/zlib-ng/zlib-ng) | 2.3.3 | Zlib |  |
-| [Zstandard](https://github.com/facebook/zstd) | v1.5.7 | BSD-3-Clause OR GPL-2.0-only |  |
+| [Zstandard](https://github.com/facebook/zstd) | v1.6.0 | BSD-3-Clause OR GPL-2.0-only |  |
 
 ## Transitive runtime dependencies
 
 | Component | Pinned source | License | Pulled in by |
 | --- | --- | --- | --- |
-| [dav1d](https://github.com/videolan/dav1d) | 1.5.4 | BSD-2-Clause | libavif; see upstream [PATENTS](https://github.com/videolan/dav1d/blob/54706fc6bc0cdecab7e9593974a4039cc038fca7/doc/PATENTS). |
-| [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) | v4.2.0 | BSD-3-Clause-Clear | libavif, except on Android; see upstream [PATENTS](https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/9292ec8e32bce26f781f277ec8739b53426c4300/PATENTS.md). |
+| [dav1d](https://github.com/videolan/dav1d) | 1.5.5 | BSD-2-Clause | libavif; see upstream [PATENTS](https://github.com/videolan/dav1d/blob/6c7bee685677fd997a431302be4fea8ea4017606/doc/PATENTS). |
+| [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) | v4.3.0 | BSD-3-Clause-Clear | libavif, except on Android; see upstream [PATENTS](https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/e3d63405f9ba8219913a7276c2c47d10e5d022fe/PATENTS.md). |
 
 ## Test-only dependencies
 
@@ -60,7 +61,7 @@ pinned sources in `third-party/*/conandata.yml`.
 | --- | --- | --- | --- |
 | [Google Benchmark](https://github.com/google/benchmark) | v1.10.0 | Apache-2.0 | Direct test requirement. |
 | [GoogleTest](https://github.com/google/googletest) | v1.18.0 | BSD-3-Clause | Direct test requirement. |
-| [RE2](https://github.com/google/re2) | 2025-11-05 | BSD-3-Clause | Transitive requirement of GoogleTest. |
+| [RE2](https://github.com/google/re2) | 2026-12-08 | BSD-3-Clause | Transitive requirement of GoogleTest. |
 
 ## Third-party code stored in this repository
 

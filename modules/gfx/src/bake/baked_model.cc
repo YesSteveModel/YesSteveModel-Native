@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -11,7 +12,7 @@
 #include <string_view>
 #include <type_traits>
 #include <absl/container/flat_hash_map.h>
-#include <absl/strings/str_cat.h>
+#include <c_string_view.h>
 #include <utility>
 
 #include <cglm/vec3.h>
@@ -22,13 +23,8 @@ namespace ysm::gfx::bake {
 namespace {
 namespace model_proto = ysm::proto::asset::model::data;
 
-enum class UvProcessing : uint16_t {
-    kLegacy = 0,
-    k241 = 6,
-    k250 = 17,
-    k252 = 28,
-    k254 = 29,
-};
+// Level 17 spans both implementations. Level 18 is the first known to keep sorting.
+constexpr uint16_t kSortedForceCullingVersion = 18;
 
 enum class QuadType {
     kEmpty,
@@ -64,7 +60,8 @@ struct ProcessedCube {
 bool IsFinite(std::span<const float> values) noexcept;
 
 absl::Status ValidateCube(const model_proto::CubeLegacy& cube,
-                          std::string_view location);
+                          size_t bone_index, std::string_view bone_name,
+                          size_t cube_index);
 
 struct BoneHierarchyInfo {
     std::array<float, 3> pivot{};
@@ -87,18 +84,25 @@ struct PreparedBakeModel {
 absl::StatusOr<BoneHierarchy> BuildBoneHierarchy(
     const model_proto::GeoModel& model) {
     const auto bone_count = model.bones.size();
-    if (bone_count > static_cast<size_t>(UINT16_MAX) + 1ULL) {
-        return absl::InvalidArgumentError("Too many bones.");
+    if (bone_count > static_cast<size_t>(UINT16_MAX) + 1ULL) [[unlikely]] {
+        return absl::InvalidArgumentError(
+            std::format("Too many bones (got {}, maximum 65536)."_sv, bone_count));
     }
 
     absl::flat_hash_map<std::string_view, uint32_t> original_by_name;
     original_by_name.reserve(bone_count);
     for (uint32_t i = 0; i < bone_count; ++i) {
         const auto& bone = model.bones[i];
-        if (!original_by_name.emplace(bone.name, i).second ||
-            bone.pivot.size() != 3 || bone.rotate.size() != 3 ||
-            !IsFinite(bone.pivot) || !IsFinite(bone.rotate)) {
-            return absl::InvalidArgumentError("Invalid bone metadata.");
+        const auto [first, inserted] = original_by_name.emplace(bone.name, i);
+        if (!inserted) [[unlikely]] {
+            return absl::InvalidArgumentError(std::format(
+                "Duplicate bone name \"{}\" at bone[{}] and bone[{}]."_sv, bone.name, i, first->second));
+        }
+        const bool valid_pivot = bone.pivot.size() == 3 && IsFinite(bone.pivot);
+        if (!valid_pivot || bone.rotate.size() != 3 || !IsFinite(bone.rotate)) [[unlikely]] {
+            return absl::InvalidArgumentError(
+                std::format("bone[{}] \"{}\" {} must contain three finite components."_sv, i, bone.name,
+                            valid_pivot ? "rotate"_sv : "pivot"_sv));
         }
     }
 
@@ -112,8 +116,10 @@ absl::StatusOr<BoneHierarchy> BuildBoneHierarchy(
             continue;
         }
         const auto parent = original_by_name.find(*parent_name);
-        if (parent == original_by_name.end()) {
-            return absl::InvalidArgumentError("Bone parent not found.");
+        if (parent == original_by_name.end()) [[unlikely]] {
+            return absl::InvalidArgumentError(
+                std::format("bone[{}] \"{}\" references missing parent \"{}\"."_sv, original,
+                            model.bones[original].name, *parent_name));
         }
         children[parent->second].push_back(original);
     }
@@ -127,7 +133,6 @@ absl::StatusOr<BoneHierarchy> BuildBoneHierarchy(
     BoneHierarchy output;
     output.list.reserve(bone_count);
     output.sorted_bone_indices.reserve(bone_count);
-    std::vector<uint8_t> visit_state(bone_count);
     std::vector<TraversalFrame> stack;
     stack.reserve(bone_count);
 
@@ -138,36 +143,40 @@ absl::StatusOr<BoneHierarchy> BuildBoneHierarchy(
         std::copy_n(model.bones[original].pivot.begin(), 3, info.pivot.begin());
         info.parent_index = parent;
         info.depth = parent == UINT32_MAX ? 0 : output.list[parent].depth + 1;
-        visit_state[original] = 1;
         stack.push_back({original, sorted});
     };
 
+    // Each bone has at most one parent, so a rooted traversal cannot revisit a bone.
     for (const auto root : roots) {
-        if (visit_state[root] != 0) {
-            return absl::InvalidArgumentError("Invalid bone hierarchy.");
-        }
         append_bone(root, UINT32_MAX);
         while (!stack.empty()) {
             auto& frame = stack.back();
             const auto& bone_children = children[frame.original_index];
             if (frame.next_child < bone_children.size()) {
                 const auto child = bone_children[frame.next_child++];
-                if (visit_state[child] != 0) {
-                    return absl::InvalidArgumentError(
-                        "Invalid bone hierarchy.");
-                }
                 append_bone(child, frame.sorted_index);
                 continue;
             }
             output.list[frame.sorted_index].subtree_end =
                 static_cast<uint32_t>(output.list.size());
-            visit_state[frame.original_index] = 2;
             stack.pop_back();
         }
     }
 
-    if (output.list.size() != bone_count) {
-        return absl::InvalidArgumentError("Invalid bone hierarchy.");
+    if (output.list.size() != bone_count) [[unlikely]] {
+        // An unreachable bone can be downstream from a cycle. Follow parents
+        // until a repeated bone identifies an edge on the cycle itself.
+        std::vector<uint8_t> seen(bone_count);
+        for (auto index : output.sorted_bone_indices) seen[index] = 1;
+        size_t index = std::ranges::find(seen, 0) - seen.begin();
+        while (!seen[index]) {
+            seen[index] = 1;
+            index = original_by_name.at(*model.bones[index].parent);
+        }
+        const auto& bone = model.bones[index];
+        return absl::InvalidArgumentError(
+            std::format("Bone hierarchy cycle at bone[{}] \"{}\" with parent \"{}\"."_sv, index, bone.name,
+                        *bone.parent));
     }
     return output;
 }
@@ -176,8 +185,8 @@ absl::Status ValidateTexture(Texture texture) {
     if (texture.data_handle() == nullptr || texture.extent(0) == 0 ||
         texture.extent(1) == 0 ||
         texture.extent(0) > std::numeric_limits<uint32_t>::max() ||
-        texture.extent(1) > std::numeric_limits<uint32_t>::max()) {
-        return absl::InvalidArgumentError("Invalid model texture.");
+        texture.extent(1) > std::numeric_limits<uint32_t>::max()) [[unlikely]] {
+        return absl::InvalidArgumentError("Invalid model texture."_sv);
     }
     return absl::OkStatus();
 }
@@ -187,23 +196,26 @@ absl::StatusOr<PreparedBakeModel> PrepareBakeModel(BufferViewR model_data) {
     try {
         prepared.model.from_pb(BufStr(model_data));
     } catch (const std::exception& exception) {
-        return absl::InvalidArgumentError(
-            std::string("Invalid geometry protobuf: ") + exception.what());
+        return absl::InvalidArgumentError(std::format("Invalid geometry protobuf: {}"_sv, exception.what()));
     }
     prepared.cube_offsets.resize(prepared.model.bones.size() + 1);
     for (size_t i = 0; i < prepared.model.bones.size(); ++i) {
         const auto cube_count = prepared.model.bones[i].cubeCount.value_or(0);
         if (cube_count >
             prepared.model.cubes.cubes_legacy.size() -
-                prepared.cube_offsets[i]) {
-            return absl::InvalidArgumentError("Invalid bone cube count.");
+                prepared.cube_offsets[i]) [[unlikely]] {
+            return absl::InvalidArgumentError(std::format(
+                "bone[{}] \"{}\" declares {} cubes but only {} remain."_sv, i, prepared.model.bones[i].name,
+                cube_count, prepared.model.cubes.cubes_legacy.size() - prepared.cube_offsets[i]));
         }
         prepared.cube_offsets[i + 1] =
             prepared.cube_offsets[i] + cube_count;
     }
     if (prepared.cube_offsets.back() !=
-        prepared.model.cubes.cubes_legacy.size()) {
-        return absl::InvalidArgumentError("Invalid bone cube count.");
+        prepared.model.cubes.cubes_legacy.size()) [[unlikely]] {
+        return absl::InvalidArgumentError(std::format("Bones reference {} of {} cubes."_sv,
+                                                      prepared.cube_offsets.back(),
+                                                      prepared.model.cubes.cubes_legacy.size()));
     }
     for (size_t bone_index = 0; bone_index < prepared.model.bones.size();
          ++bone_index) {
@@ -213,9 +225,7 @@ absl::StatusOr<PreparedBakeModel> PrepareBakeModel(BufferViewR model_data) {
         for (size_t cube_index = 0; cube_index < count; ++cube_index) {
             YSM_RETURN_IF_ERROR(ValidateCube(
                 prepared.model.cubes.cubes_legacy[first + cube_index],
-                absl::StrCat("bone[", bone_index, "] \"",
-                             prepared.model.bones[bone_index].name, "\" cube[",
-                             cube_index, "]")));
+                bone_index, prepared.model.bones[bone_index].name, cube_index));
         }
     }
     YSM_ASSIGN_OR_RETURN(prepared.hierarchy,
@@ -298,76 +308,54 @@ void ComputeFacePlane(ProcessedQuad& quad,
         orientation < 0.0f ? -1.0f : (orientation > 0.0f ? 1.0f : 0.0f);
 }
 
-UvProcessing SelectUvProcessing(uint16_t origin_ver) noexcept {
-    if (origin_ver >= static_cast<uint16_t>(UvProcessing::k254)) {
-        return UvProcessing::k254;
-    }
-    if (origin_ver >= static_cast<uint16_t>(UvProcessing::k252)) {
-        return UvProcessing::k252;
-    }
-    if (origin_ver >= static_cast<uint16_t>(UvProcessing::k250)) {
-        return UvProcessing::k250;
-    }
-    if (origin_ver >= static_cast<uint16_t>(UvProcessing::k241)) {
-        return UvProcessing::k241;
-    }
-    return UvProcessing::kLegacy;
-}
-
 bool IsFinite(std::span<const float> values) noexcept {
     return std::ranges::all_of(
         values, [](float value) { return std::isfinite(value); });
 }
 
 absl::Status ValidateCube(const model_proto::CubeLegacy& cube,
-                          std::string_view location) {
+                          size_t bone_index, std::string_view bone_name,
+                          size_t cube_index) {
     const auto invalid = [&](std::string_view condition) {
         return absl::InvalidArgumentError(
-            absl::StrCat("Invalid cube geometry at ", location, ": ",
-                         condition, "."));
+            std::format("Invalid cube geometry at bone[{}] \"{}\" cube[{}]: {}."_sv, bone_index, bone_name,
+                        cube_index, condition));
     };
     if (cube.faceCount > 6) [[unlikely]] {
-        return invalid(
-            absl::StrCat("face_count exceeds 6 (got ", cube.faceCount, ")"));
+        return invalid(std::format("face_count exceeds 6 (got {})"_sv, cube.faceCount));
     }
     if (cube.pos.size() % 3 != 0) [[unlikely]] {
-        return invalid(absl::StrCat("position component count is not divisible "
-                                    "by 3 (got ",
-                                    cube.pos.size(), ")"));
+        return invalid(
+            std::format("position component count is not divisible by 3 (got {})"_sv, cube.pos.size()));
     }
     if (cube.pos.size() / 3 > 8) [[unlikely]] {
-        return invalid(absl::StrCat("position count exceeds 8 (got ",
-                                    cube.pos.size() / 3, ")"));
+        return invalid(std::format("position count exceeds 8 (got {})"_sv, cube.pos.size() / 3));
     }
     if (cube.pos_indices.size() != cube.faceCount * 4ULL) [[unlikely]] {
-        return invalid(absl::StrCat(
-            "position index count does not equal face_count * 4 (face_count=",
-            cube.faceCount, ", got ", cube.pos_indices.size(), ")"));
+        return invalid(
+            std::format("position index count does not equal face_count * 4 (face_count={}, got {})"_sv,
+                        cube.faceCount, cube.pos_indices.size()));
     }
     if (cube.uv.size() % 2 != 0) [[unlikely]] {
-        return invalid(absl::StrCat(
-            "UV component count is not divisible by 2 (got ", cube.uv.size(),
-            ")"));
+        return invalid(std::format("UV component count is not divisible by 2 (got {})"_sv, cube.uv.size()));
     }
     if (cube.uv_indices.size() != cube.faceCount * 4ULL) [[unlikely]] {
-        return invalid(absl::StrCat(
-            "UV index count does not equal face_count * 4 (face_count=",
-            cube.faceCount, ", got ", cube.uv_indices.size(), ")"));
+        return invalid(std::format("UV index count does not equal face_count * 4 (face_count={}, got {})"_sv,
+                                   cube.faceCount, cube.uv_indices.size()));
     }
     if (cube.normal.size() != cube.faceCount * 3ULL) [[unlikely]] {
-        return invalid(absl::StrCat(
-            "normal component count does not equal face_count * 3 "
-            "(face_count=",
-            cube.faceCount, ", got ", cube.normal.size(), ")"));
+        return invalid(
+            std::format("normal component count does not equal face_count * 3 (face_count={}, got {})"_sv,
+                        cube.faceCount, cube.normal.size()));
     }
     if (!IsFinite(cube.pos)) [[unlikely]] {
-        return invalid("position contains a non-finite value");
+        return invalid("position contains a non-finite value"_sv);
     }
     if (!IsFinite(cube.uv)) [[unlikely]] {
-        return invalid("UV contains a non-finite value");
+        return invalid("UV contains a non-finite value"_sv);
     }
     if (!IsFinite(cube.normal)) [[unlikely]] {
-        return invalid("normal contains a non-finite value");
+        return invalid("normal contains a non-finite value"_sv);
     }
     const auto pos_count = cube.pos.size() / 3;
     const auto uv_count = cube.uv.size() / 2;
@@ -376,15 +364,14 @@ absl::Status ValidateCube(const model_proto::CubeLegacy& cube,
             [=](uint32_t index) { return index >= pos_count; }) ||
         std::ranges::any_of(cube.uv_indices, [=](uint32_t index) {
             return index >= uv_count;
-        })) [[likely]] {
-        return invalid("position or UV index is out of range");
+        })) [[unlikely]] {
+        return invalid("position or UV index is out of range"_sv);
     }
     return OkStatus();
 }
 
 class QuadInspector {
     Texture texture_;
-    UvProcessing processing_;
 
     static uint32_t Quantize(float value, uint32_t extent,
                              float threshold) noexcept {
@@ -397,102 +384,43 @@ class QuadInspector {
     }
 
    public:
-    QuadInspector(Texture texture, uint16_t origin_ver)
-        : texture_(texture), processing_(SelectUvProcessing(origin_ver)) {}
+    explicit QuadInspector(Texture texture) : texture_(texture) {}
 
     QuadType Process(std::array<std::array<float, 2>, 4>& uv) const noexcept {
         const auto width = static_cast<uint32_t>(texture_.extent(0));
         const auto height = static_cast<uint32_t>(texture_.extent(1));
         std::array<uint32_t, 4> u_pixels{};
         std::array<uint32_t, 4> v_pixels{};
-
-        if (processing_ == UvProcessing::kLegacy ||
-            processing_ == UvProcessing::k254) {
-            for (size_t i = 0; i < 4; ++i) {
-                u_pixels[i] = Quantize(uv[i][0], width, 0.6f);
-                v_pixels[i] =
-                    Quantize(uv[i][1], height,
-                             processing_ == UvProcessing::k254 ? 0.4f : 0.6f);
-                uv[i][0] = static_cast<float>(u_pixels[i]) / width;
-                uv[i][1] = static_cast<float>(v_pixels[i]) / height;
-            }
-        } else {
-            for (size_t i = 0; i < 4; ++i) {
-                u_pixels[i] = static_cast<uint32_t>(
-                    std::lround(std::clamp(uv[i][0], 0.0f, 1.0f) * width));
-                v_pixels[i] = static_cast<uint32_t>(
-                    std::lround(std::clamp(uv[i][1], 0.0f, 1.0f) * height));
-            }
+        for (size_t i = 0; i < 4; ++i) {
+            u_pixels[i] = Quantize(uv[i][0], width, 0.6f);
+            v_pixels[i] = Quantize(uv[i][1], height, 0.4f);
+            uv[i][0] = static_cast<float>(u_pixels[i]) / width;
+            uv[i][1] = static_cast<float>(v_pixels[i]) / height;
         }
 
-        auto [min_u_it, max_u_it] =
-            std::minmax_element(u_pixels.begin(), u_pixels.end());
-        auto [min_v_it, max_v_it] =
-            std::minmax_element(v_pixels.begin(), v_pixels.end());
-        uint32_t min_u = *min_u_it;
-        uint32_t max_u = *max_u_it;
-        uint32_t min_v = *min_v_it;
-        uint32_t max_v = *max_v_it;
-        float u_offset = 0.0f;
-        float v_offset = 0.0f;
-
-        if (processing_ == UvProcessing::k241) {
-            if (min_u == max_u && max_u < width) {
+        auto [min_u, max_u] = std::ranges::minmax(u_pixels);
+        auto [min_v, max_v] = std::ranges::minmax(v_pixels);
+        // Collapsed UVs sample right and up where possible. Only a shift
+        // toward smaller coordinates moves the corresponding vertex pair.
+        if (min_u == max_u) {
+            if (max_u < width) {
                 ++max_u;
+            } else {
+                --min_u;
+                uv[0][0] -= 1.0f / width;
+                uv[3][0] -= 1.0f / width;
             }
-            if (min_v == max_v && max_v < height) {
+        }
+        if (min_v == max_v) {
+            if (min_v > 0) {
+                --min_v;
+                uv[2][1] -= 1.0f / height;
+                uv[3][1] -= 1.0f / height;
+            } else {
                 ++max_v;
             }
-        } else {
-            if (min_u == max_u) {
-                if (max_u < width) {
-                    ++max_u;
-                } else if (min_u > 0) {
-                    --min_u;
-                    u_offset = -1.0f / width;
-                }
-            }
-            if (min_v == max_v) {
-                const bool prefer_grow = processing_ == UvProcessing::kLegacy;
-                if (prefer_grow && max_v < height) {
-                    ++max_v;
-                } else if (min_v > 0) {
-                    --min_v;
-                    v_offset = -1.0f / height;
-                } else if (max_v < height) {
-                    ++max_v;
-                }
-            }
         }
 
-        if (processing_ != UvProcessing::kLegacy &&
-            processing_ != UvProcessing::k254) {
-            if (processing_ == UvProcessing::k252) {
-                uv[0][0] += u_offset;
-                uv[3][0] += u_offset;
-                uv[2][1] += v_offset;
-                uv[3][1] += v_offset;
-            } else {
-                for (auto& value : uv) {
-                    value[0] += u_offset;
-                    value[1] += v_offset;
-                }
-            }
-        } else {
-            if (u_offset != 0.0f) {
-                uv[0][0] += u_offset;
-                uv[3][0] += u_offset;
-            }
-            if (v_offset != 0.0f) {
-                uv[2][1] += v_offset;
-                uv[3][1] += v_offset;
-            }
-        }
-
-        min_u = std::min(min_u, width);
-        max_u = std::min(max_u, width);
-        min_v = std::min(min_v, height);
-        max_v = std::min(max_v, height);
         bool empty = true;
         bool has_transparent = false;
         for (uint32_t y = min_v; y < max_v; ++y) {
@@ -686,16 +614,18 @@ class ModelBaker {
         std::array<const ProcessedQuad*, 6> translucent_storage{};
         size_t cutout_count = 0;
         size_t translucent_count = 0;
+        const bool force_cutout_material =
+            options_.force_culling && options_.origin_ver < kSortedForceCullingVersion;
         for (const auto& quad : cube.quads) {
-            if (options_.force_translucent ||
-                quad.type == QuadType::kTranslucent ||
-                quad.type == QuadType::kCutout) {
-                if (quad.type != QuadType::kEmpty ||
-                    options_.force_translucent) {
-                    translucent_storage[translucent_count++] = &quad;
-                }
-            } else if (quad.type == QuadType::kSolid) {
+            // Dynamic skins cannot be classified from the placeholder texture.
+            if (options_.force_translucent) {
+                translucent_storage[translucent_count++] = &quad;
+            } else if (quad.type == QuadType::kEmpty) {
+                continue;
+            } else if (force_cutout_material || quad.type == QuadType::kSolid) {
                 cutout_storage[cutout_count++] = &quad;
+            } else {
+                translucent_storage[translucent_count++] = &quad;
             }
         }
         const auto cutout = std::span(cutout_storage).first(cutout_count);
@@ -845,7 +775,7 @@ absl::StatusOr<std::unique_ptr<BakedModel>> BakeForWidth(
     std::span<const size_t> cube_offsets,
     std::span<const BoneHierarchyInfo> hierarchy) {
     ModelBaker<kWidth> baker(hierarchy, sorted_bone_indices, options);
-    QuadInspector inspector(texture, options.origin_ver);
+    QuadInspector inspector(texture);
     for (size_t sorted_index = 0; sorted_index < sorted_bone_indices.size();
          ++sorted_index) {
         const auto original_index = sorted_bone_indices[sorted_index];
@@ -887,7 +817,7 @@ absl::Status TryBakeModel(BufferViewR model_data, Texture texture,
         auto result = BakeForWidth<kWidth>(
             prepared.model, prepared.hierarchy.sorted_bone_indices, texture,
             options, prepared.cube_offsets, prepared.hierarchy.list);
-        if (!result.ok() && first_error.ok()) {
+        if (!result.ok() && first_error.ok()) [[unlikely]] {
             first_error = result.status();
         }
     };

@@ -92,10 +92,10 @@ index 52ec215..402daa9 100644
  }
  
 diff --git a/public/common/tracy_lz4.cpp b/public/common/tracy_lz4.cpp
-index 15d0990..bf22096 100644
+index 035e2f9..2e93378 100644
 --- a/public/common/tracy_lz4.cpp
 +++ b/public/common/tracy_lz4.cpp
-@@ -220,9 +220,10 @@ void  LZ4_free(void* p);
+@@ -222,9 +222,10 @@ void  LZ4_free(void* p);
  # define FREEMEM(p)        LZ4_free(p)
  #else
  # include <stdlib.h>   /* malloc, calloc, free */

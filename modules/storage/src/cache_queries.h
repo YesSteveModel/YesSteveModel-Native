@@ -4,6 +4,7 @@
 
 #include <limits>
 #include <optional>
+#include <span>
 
 #include <storage/cache_types.h>
 
@@ -27,10 +28,7 @@ void ReadObjectPage(Connection& connection, SQLite::Statement& query, std::optio
         query.bind(2, last);
         query.bind(3, remaining);
         while (query.executeStep()) {
-            if (!emit(query)) {
-                query.reset();
-                return false;
-            }
+            emit(query);
             --remaining;
         }
         query.reset();
@@ -50,9 +48,21 @@ void ReadObjectPage(Connection& connection, SQLite::Statement& query, std::optio
     connection.Exec("COMMIT"_sv);
 }
 
+void CheckBatchSize(std::size_t rows);
+// The predicate ends at IN ( and identifies at most one row per input key.
+void DeleteKeys(Connection& db, std::size_t rows, std::string_view predicate, std::string_view tuple,
+    const CancellationState& cancelled, absl::FunctionRef<void(SQLite::Statement&, std::size_t, std::size_t)> bind);
+Values<std::uint64_t> AllocateFileIds(Connection& db, std::size_t count, bool has_objects,
+    const CancellationState& cancelled);
+Result RevokeObjects(Connection& db, std::span<const CacheLocation> locations, bool catalog,
+    const CancellationState& cancelled);
+Result ForgetObjects(Connection& db, std::span<const CacheLocation> locations, bool catalog,
+    const CancellationState& cancelled);
 void CheckCacheTables(SQLite::Database& db);
-Values<CacheFile> LookupCacheFile(Connection& connection, ArtifactKind kind, std::string_view key);
-Result PublishCacheFile(Connection& connection, ArtifactKind kind, std::string_view key, const CacheFile& file);
+Values<CacheMatch> LookupCacheFiles(Connection& connection, ArtifactKind kind, std::span<const std::string> keys,
+    const CancellationState& cancelled);
+void PublishCacheFiles(Connection& connection, ArtifactKind kind, std::span<const ExactPublication> files,
+    const CancellationState& cancelled);
 Values<ContentReferences> ReadReferences(Connection& connection, std::span<const std::string> containers,
     const CancellationState& cancelled, CStringView coverage_sql, CStringView reference_sql);
 

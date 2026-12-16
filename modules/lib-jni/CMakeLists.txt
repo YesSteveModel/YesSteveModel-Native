@@ -6,7 +6,7 @@ add_library(ysm-legacy-jni OBJECT ${legacyJniCodeFiles})
 set_property(TARGET ysm-legacy-jni PROPERTY CXX_STANDARD 23)
 set_property(TARGET ysm-legacy-jni PROPERTY POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ysm-legacy-jni PRIVATE src)
-target_link_libraries(ysm-legacy-jni PRIVATE ysm-core ysm-java ysm-legacy)
+target_link_libraries(ysm-legacy-jni PRIVATE ysm-core ysm-java ysm-legacy absl::flat_hash_set)
 
 file(GLOB_RECURSE libJniCodeFiles CONFIGURE_DEPENDS src/*.cpp src/*.cc)
 list(FILTER libJniCodeFiles EXCLUDE REGEX "[/\\\\]legacy[/\\\\]")
@@ -54,6 +54,8 @@ endif ()
 target_link_libraries(ysm-lib-jni PRIVATE
         ysm-core
         ysm-gfx
+        ysm-physics
+        ysm-proto
         ysm-codec
         ysm-java
         ysm-storage

@@ -1,7 +1,7 @@
 sources:
-  "9.4.0":
+  "9.5.1":
     url: https://github.com/simdutf/simdutf.git
-    tag: v9.4.0
+    tag: v9.5.1
 build:
   options:
     BUILD_SHARED_LIBS: false

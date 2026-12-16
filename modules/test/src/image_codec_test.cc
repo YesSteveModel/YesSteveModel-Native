@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstring>
 
 #include <codec/image.h>
 #include <codec/image/ztx.h>
@@ -32,6 +33,30 @@ TEST(ImageCodecTest, LosslessOutputRoundTripsThroughSharedDecoder) {
     const auto status = ImageDecode(bytes, *probed, decoded);
     ASSERT_TRUE(status.ok()) << status;
     EXPECT_TRUE(Cmp(decoded, pixels));
+}
+
+TEST(ImageCodecTest, LargeThumbnailReductionPreservesUniformAlpha) {
+    // A 21x21 box exposes precision loss in fixed-point reciprocal averaging.
+    constexpr uint32_t kOutput = 64;
+    constexpr uint32_t kInput = 21 * kOutput;
+    constexpr Byte kAlpha = 192;
+    BufferManaged pixels(kInput * kInput * 4);
+    std::memset(pixels.data(), kAlpha, pixels.size());
+
+    const auto encoded =
+        ImageEncodeLossy(pixels, kInput, kInput, kOutput, kOutput);
+    ASSERT_TRUE(encoded.ok()) << encoded.status();
+    const auto info = ImageProbe(encoded->bytes);
+    ASSERT_TRUE(info.ok()) << info.status();
+    ASSERT_EQ(info->width, kOutput);
+    ASSERT_EQ(info->height, kOutput);
+
+    BufferManaged decoded(kOutput * kOutput * 4);
+    const auto status = ImageDecode(encoded->bytes, *info, decoded);
+    ASSERT_TRUE(status.ok()) << status;
+    for (size_t index = 3; index < decoded.size(); index += 4) {
+        ASSERT_EQ(decoded.data()[index], kAlpha) << "pixel " << index / 4;
+    }
 }
 
 TEST(ImageCodecTest, TinyZtxIncludesSpaceForTheHeaderAndZstdFrame) {

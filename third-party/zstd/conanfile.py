@@ -8,7 +8,7 @@ class ZstdConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
     name = "zstd"
-    version = "1.5.7"
+    version = "1.6.0"
     license = ""
     package_type = "static-library"
 

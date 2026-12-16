@@ -1,6 +1,7 @@
 #include "database.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
 #include <fstream>
 #include <limits>
@@ -9,10 +10,18 @@
 #include <thread>
 
 #include <mimalloc.h>
+#include <simdutf.h>
 #include <sqlite3.h>
 
 #include <log.h>
 #include <scope_guard.h>
+
+#if YSM_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace ysm::storage::detail {
 
@@ -72,11 +81,38 @@ std::string PathText(const std::filesystem::path& path) {
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
 
+void CheckAllocatorTable(SQLite::Database& db) {
+    CheckTable(db, "allocator"_sv, {{"id"_sv, "INTEGER"_sv, 0, 1}, {"next_id"_sv, "INTEGER"_sv, 1, 0}, {"exhausted"_sv, "INTEGER"_sv, 1, 0}});
+    RequireLayout(Scalar(db, "SELECT count(*) FROM allocator WHERE id=1 AND exhausted IN(0,1)"_sv) == 1,
+        "Missing allocator state"_sv);
+}
+
+bool DirectoryPresent(const std::filesystem::path& path) {
+#if YSM_WINDOWS
+    // symlink_status reports junctions as directories. SQLite must not create an index through one.
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const auto code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return false;
+        throw std::filesystem::filesystem_error("Cannot observe storage directory", path,
+            std::error_code(static_cast<int>(code), std::system_category()));
+    }
+    if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY)
+        return true;
+#else
+    const auto type = std::filesystem::symlink_status(path).type();
+    if (type == std::filesystem::file_type::not_found) return false;
+    if (type == std::filesystem::file_type::directory) return true;
+#endif
+    throw std::filesystem::filesystem_error("Invalid storage directory", path,
+        std::make_error_code(std::errc::not_a_directory));
+}
+
 void CheckIdentity(SQLite::Database& db, const Layout& layout) {
     const auto application = Scalar(db, "PRAGMA application_id"_sv);
     const auto revision = Scalar(db, "PRAGMA user_version"_sv);
     std::int64_t epoch = 0;
-    if (layout.epoch != 0 && application == kApplicationBase + layout.role) {
+    if (layout.file.epoch != 0 && application == kApplicationBase + layout.file.role) {
         CheckTable(db, "storage_meta"_sv, {{"id"_sv, "INTEGER"_sv, 0, 1}, {"compatibility_epoch"_sv, "INTEGER"_sv, 1, 0}}, true);
         SQLite::Statement metadata(db, "SELECT id,compatibility_epoch FROM storage_meta");
         RequireLayout(metadata.executeStep() && metadata.getColumn(0).isInteger() &&
@@ -85,12 +121,13 @@ void CheckIdentity(SQLite::Database& db, const Layout& layout) {
         RequireLayout(!metadata.executeStep(), "Multiple storage metadata rows"_sv);
     }
     YSM_LOG_DEBUG("Storage role={} expected_epoch={} actual_epoch={} current_revision={} actual_revision={}",
-        layout.role, layout.epoch, epoch, layout.revision, revision);
-    RequireLayout(application == kApplicationBase + layout.role && epoch == layout.epoch &&
-        (layout.epoch == 0 ? revision == layout.revision : revision >= layout.revision),
+        layout.file.role, layout.file.epoch, epoch, layout.revision, revision);
+    RequireLayout(application == kApplicationBase + layout.file.role && epoch == layout.file.epoch &&
+        (layout.file.epoch == 0 ? revision == layout.revision : revision >= layout.revision),
         std::format("Storage role={} expected_epoch={} actual_epoch={} current_revision={} actual_revision={} "
-            "actual_application={} identity or revision mismatch", layout.role, layout.epoch,
+            "actual_application={} identity or revision mismatch", layout.file.role, layout.file.epoch,
             epoch, layout.revision, revision, application));
+    if (layout.file.scoped) CheckAllocatorTable(db);
     if (layout.validate_tables) layout.validate_tables(db);
 }
 
@@ -164,13 +201,9 @@ void CheckKey(std::string_view key) {
     if (key.size() > 4096 || key.find('\0') != std::string_view::npos)
         throw std::invalid_argument("Invalid business key representation");
 }
-void CheckPayload(std::string_view first, std::string_view second) {
-    if (first.size() + second.size() > kMaximumBytes)
-        throw std::invalid_argument("Business payload exceeds storage bound");
-}
-void CheckLocation(const std::filesystem::path& path, bool may_create) {
-    const auto parent = std::filesystem::symlink_status(path.parent_path());
-    if (parent.type() != std::filesystem::file_type::directory)
+void CheckLocation(const std::filesystem::path& path, bool may_create, bool scoped) {
+    const auto parent = path.parent_path();
+    if ((scoped && !DirectoryPresent(parent.parent_path())) || !DirectoryPresent(parent))
         throw std::filesystem::filesystem_error("Storage root is not a real directory", path.parent_path(),
             std::make_error_code(std::errc::not_a_directory));
     const auto target = std::filesystem::symlink_status(path);
@@ -179,18 +212,19 @@ void CheckLocation(const std::filesystem::path& path, bool may_create) {
         throw std::filesystem::filesystem_error("Storage target is not a regular file", path,
             std::make_error_code(std::errc::operation_not_permitted));
 }
-std::string Blob(SQLite::Statement& query, int column) {
+std::string Utf8Text(SQLite::Statement& query, int column) {
+    // SQLite TEXT can contain malformed bytes. Reject them before encoding a protobuf string.
     const auto value = query.getColumn(column);
-    if (!value.isBlob() || value.getBytes() > static_cast<int>(kMaximumBytes))
-        throw SQLite::Exception("Invalid storage blob", SQLITE_CORRUPT);
-    if (value.getBytes() == 0) return {};
-    return {static_cast<const char*>(value.getBlob()), static_cast<std::size_t>(value.getBytes())};
+    if (!value.isText()) throw SQLite::Exception("Invalid storage text", SQLITE_CORRUPT);
+    auto text = value.getString();
+    if (!simdutf::validate_utf8(text.data(), text.size()))
+        throw SQLite::Exception("Invalid storage UTF-8", SQLITE_CORRUPT);
+    return text;
 }
 std::string Text(SQLite::Statement& query, int column) {
-    const auto value = query.getColumn(column);
-    if (!value.isText() || value.getBytes() > 4096)
+    if (query.getColumn(column).getBytes() > 4096)
         throw SQLite::Exception("Invalid storage text", SQLITE_CORRUPT);
-    auto text = value.getString();
+    auto text = Utf8Text(query, column);
     if (text.find('\0') != std::string::npos)
         throw SQLite::Exception("Storage text contains NUL", SQLITE_CORRUPT);
     return text;
@@ -209,15 +243,21 @@ void BindBlob(SQLite::Statement& query, int position, std::string_view value) {
 }
 int Scalar(SQLite::Database& db, std::string_view sql) { return db.execAndGet(std::string(sql)).getInt(); }
 
+void RequireWrites(SQLite::Statement& query, std::size_t count) {
+    // An ignored row must not silently qualify a partial publication as a complete one.
+    if (query.exec() != static_cast<int>(count))
+        throw SQLite::Exception("Incomplete storage batch", SQLITE_CORRUPT);
+}
+
 void RequireLayout(bool valid, std::string_view diagnostic) {
     if (!valid) throw SQLite::Exception(std::string(diagnostic), SQLITE_SCHEMA);
 }
 void CheckTable(SQLite::Database& db, std::string_view table, std::initializer_list<Column> columns,
-    bool exact) {
+    bool exact, bool without_rowid) {
     SQLite::Statement definition(db, "SELECT strict,wr FROM pragma_table_list WHERE schema='main' AND name=? AND type='table'");
     BindText(definition, 1, table);
     RequireLayout(definition.executeStep() && definition.getColumn(0).getInt() == 1 &&
-        definition.getColumn(1).getInt() == 0, "Missing or incompatible storage table"_sv);
+        definition.getColumn(1).getInt() == static_cast<int>(without_rowid), "Missing or incompatible storage table"_sv);
     SQLite::Statement fields(db, "SELECT name,type,\"notnull\",pk,dflt_value,hidden FROM pragma_table_xinfo(?)");
     BindText(fields, 1, table);
     std::size_t found = 0;
@@ -249,28 +289,46 @@ std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& pa
     auto db = std::make_unique<SQLite::Database>(PathText(native_path),
         (read_only ? SQLite::OPEN_READONLY : SQLite::OPEN_READWRITE) | SQLite::OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW);
     sqlite3_extended_result_codes(db->getHandle(), 1);
-    sqlite3_limit(db->getHandle(), SQLITE_LIMIT_LENGTH, static_cast<int>(4 * kMaximumBytes));
+    sqlite3_limit(db->getHandle(), SQLITE_LIMIT_LENGTH, 4 * 1024 * 1024);
     Hooks hooks(*db, wait);
-    db->exec(creation == Creation::kExisting ? "BEGIN" : "BEGIN IMMEDIATE");
+    db->exec(creation == Creation::kCreated ? "BEGIN IMMEDIATE" : "BEGIN");
     auto rollback = ScopeGuard([&] {
         sqlite3_busy_handler(db->getHandle(), nullptr, nullptr);
         sqlite3_progress_handler(db->getHandle(), 0, nullptr, nullptr);
         sqlite3_exec(db->getHandle(), "ROLLBACK", nullptr, nullptr, nullptr);
     });
-    const auto application = Scalar(*db, "PRAGMA application_id"_sv);
-    const auto version = Scalar(*db, "PRAGMA user_version"_sv);
-    const bool initialize = application == 0 && version == 0 && Scalar(*db, "SELECT count(*) FROM sqlite_schema"_sv) == 0;
+    const auto empty = [&] {
+        return Scalar(*db, "PRAGMA application_id"_sv) == 0 && Scalar(*db, "PRAGMA user_version"_sv) == 0 &&
+            Scalar(*db, "SELECT count(*) FROM sqlite_schema"_sv) == 0;
+    };
+    bool initialize = empty();
+    // Exclusive name creation precedes SQLite's first lock. Drop our snapshot so a racing creator
+    // can commit. Only its own handle may initialize the file, even after the busy budget expires.
+    while (initialize && creation != Creation::kCreated && !read_only && !existing_only) {
+        db->exec("ROLLBACK");
+        if (!Wait::Busy(&wait, 0)) {
+            if (wait.stop()) throw SQLite::Exception("Storage initialization cancelled", SQLITE_INTERRUPT);
+            break;
+        }
+        db->exec("BEGIN");
+        initialize = empty();
+    }
     if (initialize) {
         if (creation == Creation::kRaced)
             throw SQLite::Exception("Concurrent storage initialization has not committed", SQLITE_BUSY);
         RequireLayout(creation == Creation::kCreated, "Existing uninitialized storage database"_sv);
         db->exec(std::string(layout.schema));
-        if (layout.epoch != 0) {
+        if (layout.file.scoped) {
+            db->exec("CREATE TABLE allocator(id INTEGER PRIMARY KEY CHECK(id=1),next_id INTEGER NOT NULL,"
+                "exhausted INTEGER NOT NULL CHECK(exhausted IN(0,1))) STRICT;"
+                "INSERT INTO allocator VALUES(1,1,0);");
+        }
+        if (layout.file.epoch != 0) {
             db->exec("CREATE TABLE storage_meta(id INTEGER PRIMARY KEY CHECK(id=1),"
                 "compatibility_epoch INTEGER NOT NULL CHECK(compatibility_epoch>0)) STRICT");
-            db->exec("INSERT INTO storage_meta(id,compatibility_epoch) VALUES(1," + std::to_string(layout.epoch) + ")");
+            db->exec("INSERT INTO storage_meta(id,compatibility_epoch) VALUES(1," + std::to_string(layout.file.epoch) + ")");
         }
-        db->exec("PRAGMA application_id=" + std::to_string(kApplicationBase + layout.role));
+        db->exec("PRAGMA application_id=" + std::to_string(kApplicationBase + layout.file.role));
         db->exec("PRAGMA user_version=" + std::to_string(layout.revision));
     } else {
         CheckIdentity(*db, layout);
@@ -281,7 +339,7 @@ std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& pa
     if (initialize) {
         const auto before_observer = std::chrono::steady_clock::now();
         try {
-            schema_committed(layout.role);
+            schema_committed(layout.file.role);
         } catch (...) {
             // A diagnostic callback cannot change the outcome of an already committed schema.
         }
@@ -299,21 +357,54 @@ std::unique_ptr<SQLite::Database> OpenConnection(const std::filesystem::path& pa
     return db;
 }
 
-Connection::Connection(std::unique_ptr<SQLite::Database> db, std::filesystem::path path)
-    : db_(std::move(db)), path_(NativePath(path)) {}
+Connection::Connection(std::unique_ptr<SQLite::Database> db, std::filesystem::path path, bool scoped)
+    : db_(std::move(db)), path_(NativePath(path)), scoped_(scoped) {}
 
-// All callers supply fixed program literals. Entries remain owned by this
-// connection, so a worker restart cannot reopen or recreate healthy state.
 SQLite::Statement& Connection::Query(std::string_view sql) {
     auto found = statements_.find(sql);
     if (found == statements_.end()) {
         auto prepared = std::make_unique<SQLite::Statement>(*db_, std::string(sql));
-        found = statements_.emplace(sql, std::move(prepared)).first;
+        // Generated VALUES text is temporary. The statement owns a stable copy even across rehash.
+        const std::string_view key = prepared->getQuery();
+        found = statements_.emplace(key, std::move(prepared)).first;
     } else {
         found->second->tryReset();
         found->second->clearBindings();
     }
-    return *found->second;
+    auto& query = *found->second;
+    if (std::ranges::none_of(used_, [&](SQLite::Statement& used) { return &used == &query; }))
+        used_.emplace_back(query);
+    return query;
+}
+
+void Connection::Batches(std::size_t rows, std::string_view prefix, std::string_view tuple, std::string_view suffix,
+    const CancellationState& cancelled,
+    absl::FunctionRef<void(SQLite::Statement&, std::size_t, std::size_t)> execute) {
+    if (rows == 0) return;
+    // Repeated ?1 bindings are counted conservatively. Only anonymous parameters and reused ?1 are needed.
+    const auto fixed = std::ranges::count(prefix, '?') + std::ranges::count(suffix, '?');
+    const auto width = std::ranges::count(tuple, '?');
+    const auto available = sqlite3_limit(db_->getHandle(), SQLITE_LIMIT_VARIABLE_NUMBER, -1) - fixed;
+    if (width < 1 || available < width) throw SQLite::Exception("Batch exceeds binding limit", SQLITE_TOOBIG);
+    const auto limit = std::min<std::size_t>(256, available / width);
+    std::string sql;
+    std::size_t previous = 0;
+    for (std::size_t offset = 0; offset < rows;) {
+        if (cancelled.IsRequested()) throw SQLite::Exception("Storage batch cancelled", SQLITE_INTERRUPT);
+        // Limit the set of cached statements per operation, including irregular tails.
+        const auto remaining = std::min(rows - offset, limit);
+        const auto count = remaining <= 4 ? remaining : std::bit_floor(remaining);
+        if (count != previous) {
+            sql.reserve(prefix.size() + count * (tuple.size() + 1) + suffix.size());
+            sql.assign(prefix);
+            sql.append(tuple);
+            for (std::size_t i = 1; i < count; ++i) sql.append(",").append(tuple);
+            sql.append(suffix);
+            previous = count;
+        }
+        execute(Query(sql), offset, count);
+        offset += count;
+    }
 }
 void Connection::Exec(std::string_view sql) { Query(sql).exec(); }
 
@@ -349,15 +440,19 @@ bool Connection::WriteReturningOne(SQLite::Statement& statement, std::string_vie
 
 std::pair<bool, TransactionPhase> Connection::Clean(FailureLog failure_log) {
     bool clean = true;
-    for (const auto& [sql, statement] : statements_) {
-        // reset reports the preceding step's failure even when the reset
-        // succeeds. Busy state and clear-bindings establish reusability.
-        statement->tryReset();
+    // A small lookup must not clear thousands of bindings on unused batch statements.
+    for (SQLite::Statement& statement : used_) {
+        statement.tryReset();
+        try {
+            statement.clearBindings();
+        } catch (const SQLite::Exception&) {
+            clean = false;
+        }
     }
+    used_.clear();
     for (auto* statement = sqlite3_next_stmt(db_->getHandle(), nullptr); statement;
          statement = sqlite3_next_stmt(db_->getHandle(), statement)) {
         clean &= !sqlite3_stmt_busy(statement);
-        clean &= sqlite3_clear_bindings(statement) == SQLITE_OK;
     }
     const bool transaction_active = !sqlite3_get_autocommit(db_->getHandle());
     bool rolled_back = false;
@@ -393,11 +488,20 @@ std::pair<std::unique_ptr<Connection>, Result> OpenState(
     const std::filesystem::path& root, const Layout& layout, const CancellationState& cancelled,
     SchemaCommitted schema_committed,
     bool read_only, bool existing_only) {
-    const auto path = root / layout.filename;
+    const auto path = root / layout.file.Filename();
     const auto failure_log = layout.failure_log;
     Wait wait{&cancelled};
     try {
         if (wait.stop()) return {nullptr, Error(Failure::kCancelled, "Open cancelled"_sv, 0, failure_log)};
+        if (layout.file.scoped) {
+            const auto parent = NativePath(path).parent_path();
+            if (!DirectoryPresent(parent.parent_path()))
+                return {nullptr, Error(Failure::kAccessIo, "Missing cache layout root"_sv)};
+            if (!DirectoryPresent(parent)) {
+                if (read_only || existing_only) return {nullptr, Success(Outcome::kMissing)};
+                std::filesystem::create_directory(parent);
+            }
+        }
         if (read_only || existing_only) {
             std::error_code error;
             const auto status = std::filesystem::symlink_status(NativePath(path), error);
@@ -406,14 +510,14 @@ std::pair<std::unique_ptr<Connection>, Result> OpenState(
             if (error) throw std::filesystem::filesystem_error("Storage observation failed", path, error);
         }
         auto db = OpenConnection(path, layout, wait, schema_committed, read_only, existing_only);
-        return {std::make_unique<Connection>(std::move(db), path), Success(Outcome::kFound)};
+        return {std::make_unique<Connection>(std::move(db), path, layout.file.scoped), Success(Outcome::kFound)};
     } catch (const SQLite::Exception& exception) {
         if (failure_log == FailureLog::kDebug)
             YSM_LOG_DEBUG("Storage role={} stage=open expected_epoch={} current_revision={} {}",
-                layout.role, layout.epoch, layout.revision, exception.what());
+                layout.file.role, layout.file.epoch, layout.revision, exception.what());
         else
             YSM_LOG(WARNING, "Storage role={} stage=open expected_epoch={} current_revision={} {}",
-                layout.role, layout.epoch, layout.revision, exception.what());
+                layout.file.role, layout.file.epoch, layout.revision, exception.what());
         return {nullptr, Exception(exception, &wait, failure_log)};
     } catch (const std::filesystem::filesystem_error& exception) {
         return {nullptr, Error(Failure::kAccessIo, exception.what(), 0, failure_log)};

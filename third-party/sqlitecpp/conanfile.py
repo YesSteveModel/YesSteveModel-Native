@@ -20,8 +20,10 @@ class SQLiteCppConan(ConanFile):
         self.cpp_info.components["wrapper"].requires = ["sqlite3"]
         self.cpp_info.components["wrapper"].defines = ["SQLITE_OMIT_LOAD_EXTENSION"]
         self.cpp_info.components["sqlite3"].defines = ["SQLITE_OMIT_LOAD_EXTENSION"]
-        if self._target_os in ("linux", "android"):
+        if self._target_os == "linux":
             self.cpp_info.components["sqlite3"].system_libs = ["pthread", "m"]
+        elif self._target_os == "android":
+            self.cpp_info.components["sqlite3"].system_libs = ["m"]
 
     def package(self):
         super().package()

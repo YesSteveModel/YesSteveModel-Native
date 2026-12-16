@@ -1,9 +1,9 @@
 sources:
-  3.6.0:
+  3.7.2:
     url: https://github.com/microsoft/mimalloc
-    tag: v3.6.0
+    tag: v3.7.2
 patches:
-  3.6.0:
+  3.7.2:
     - patch_file: patches/mimalloc-android-identity.patch
 requirements: []
 build:
@@ -33,4 +33,4 @@ package:
   cmake_file_name: mimalloc
   cmake_target_name: mimalloc-static
   includedirs:
-  - include/mimalloc-3.6
+  - include/mimalloc-3.7

@@ -1,15 +1,15 @@
 sources:
-  3.2.0:
+  3.2.1:
     url: https://github.com/libjpeg-turbo/libjpeg-turbo
-    tag: 3.2.0
-    commit: c85e6b905bf237038faa936dab160ebfc5da0344
+    tag: 3.2.1
+    commit: 7b4993786d856cbccabfc0ed2f923ba000e326cc
 patches:
-  3.2.0:
+  3.2.1:
   - patch_file: patches/jpeg-turbo.patch
   - patch_file: patches/jpeg-turbo-mimalloc.patch
 requirements:
 - zlib-ng/2.3.3@ysm/stable
-- mimalloc/3.6.0@ysm/stable
+- mimalloc/3.7.2@ysm/stable
 build:
   global_link_targets:
   - mimalloc-static

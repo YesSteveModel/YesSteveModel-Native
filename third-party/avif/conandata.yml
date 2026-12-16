@@ -8,11 +8,11 @@ patches:
   - patch_file: patches/avif.patch
   - patch_file: patches/avif-mimalloc.patch
 requirements:
-- yuv/0.0.1974@ysm/stable
-- dav1d/1.5.4@ysm/stable
+- yuv/0.0.1991@ysm/stable
+- dav1d/1.5.5@ysm/stable
 - webp/1.6.0@ysm/stable
-- mimalloc/3.6.0@ysm/stable
-- ref: svt-av1/4.2.0@ysm/stable
+- mimalloc/3.7.2@ysm/stable
+- ref: svt-av1/4.3.0@ysm/stable
   skip_os:
   - android
 build:

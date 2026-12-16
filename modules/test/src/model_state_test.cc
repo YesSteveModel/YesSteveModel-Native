@@ -16,6 +16,7 @@
 #include "gfx/bake/baked_serializer.h"
 #include "gfx/renderer/model_state.h"
 #include "gfx/renderer/render.h"
+#include "physics/physics.h"
 #include "renderer/vertex/iris_56.h"
 #include "renderer/vertex/vanilla.h"
 
@@ -175,6 +176,85 @@ TEST(ModelStateTest, ConcurrentSerializationBorrowsOnlyImmutableGeometry) {
         EXPECT_EQ(result->vertex_count, 16);
     }
     EXPECT_TRUE(serializing.get());
+}
+
+TEST(ModelStateTest, ComposesSparsePhysicsAfterAnimationAndAdvancesPastHiddenSubtree) {
+    InitCpuInfo();
+#ifdef YSM_X64
+    simd::Mock(simd::Type::SSE41);
+#endif
+    auto model = MakeModel();
+    auto attributes = MakeAttributes();
+    auto& parent = attributes[0];
+    parent.position[0] = 16;
+    parent.rotation[2] = std::numbers::pi_v<float> / 2;
+    parent.scale[0] = parent.scale[1] = parent.scale[2] = 2;
+    attributes[1].children_hidden = 1;
+    std::array<uint16_t, 4> indices{0, 1, 2, 3};
+    const auto half = std::sqrt(.5f);
+    std::array<float, 28> deltas{.5f, 0, 0, 0, 0, 0, 1,
+                                .25f, 0, 0, half, 0, 0, half,
+                                9, 0, 0, 0, 0, 0, 1,
+                                1, 0, 0, 0, 0, 0, 1};
+    const auto original = attributes;
+    gfx::renderer::ModelState state;
+    auto result = state.Extract(kGenericTag, model, attributes, attributes.size(), {indices, deltas});
+    ASSERT_TRUE(result.ok()) << result.status();
+    auto poses = state.PoseView().bone_poses;
+    EXPECT_NEAR(poses[0].pose[3][0], -.5f, 1e-5f);
+    // The geometry pivot is at x=1 m; after a local +.25 m it stays on the rotated parent.
+    EXPECT_NEAR(poses[1].pose[3][0] + poses[1].pose[0][0], -.5f, 1e-5f);
+    EXPECT_NEAR(poses[1].pose[3][1] + poses[1].pose[0][1], 2.5f, 1e-5f);
+    EXPECT_NEAR(poses[1].normal[1][2], 1, 1e-5f);
+    EXPECT_NEAR(poses[3].pose[3][1], 2, 1e-5f);
+    EXPECT_EQ(std::memcmp(attributes.data(), original.data(), attributes.size() * sizeof(parent)), 0);
+    ASSERT_TRUE(state.Extract(kGenericTag, model, attributes, attributes.size(), {}).ok());
+    EXPECT_NEAR(state.PoseView().bone_poses[3].pose[3][0], -1, 1e-5f);
+    EXPECT_NEAR(state.PoseView().bone_poses[3].pose[3][1], 0, 1e-5f);
+}
+
+TEST(ModelStateTest, SolvedDeltaReconstructsColliderOnAnimatedScaledParent) {
+    InitCpuInfo();
+#ifdef YSM_X64
+    simd::Mock(simd::Type::SSE41);
+#endif
+    physics::InitializePhysics();
+    auto model = MakeModel();
+    physics::AssetDesc desc;
+    desc.gravity = {10, 0, 0};
+    for (const auto& b : model->Bones().list) {
+        auto& bone = desc.bones.emplace_back();
+        bone.parent_index = b.parent_index == UINT32_MAX ? -1 : static_cast<int>(b.parent_index);
+        std::copy_n(b.pivot.begin(), 3, bone.geom_pivot_px.begin());
+        std::transform(bone.geom_pivot_px.begin(), bone.geom_pivot_px.end(), bone.bind_pos_m.begin(),
+                       [](float px) { return px / 16; });
+    }
+    desc.bones[0].requires_uniform_scale = desc.bones[1].requires_uniform_scale = true;
+    auto& body = desc.bodies.emplace_back();
+    body.bone_index = 1;
+    body.shape_params[0] = .1f;
+    body.local_pos[1] = .125f;
+    auto asset = std::make_shared<physics::PhysicsAsset>(std::move(desc));
+    physics::PhysicsWorld world(asset);
+    auto a = MakeAttributes();
+    a[0].scale[0] = a[0].scale[1] = a[0].scale[2] = 2;
+    a[0].position[0] = 16;
+    a[0].rotation[2] = std::numbers::pi_v<float> / 2;
+    a[1].position[0] = 4;
+    std::vector<float> packed(a.size() * 14);
+    std::memcpy(packed.data(), a.data(), packed.size() * sizeof(float));
+    std::array<float, 7> delta;
+    ASSERT_EQ(world.Process(physics::SampleAction::kReset, {}, 0, packed, delta), physics::StepResult::kReset);
+    ASSERT_EQ(world.Process(physics::SampleAction::kAdvance, {}, .1, packed, delta), physics::StepResult::kOk);
+    EXPECT_NEAR(delta[1], -.0375f, 2e-5f);
+    gfx::renderer::ModelState state;
+    ASSERT_TRUE(state.Extract(kGenericTag, model, a, a.size(), {asset->DynamicBoneIndices(), delta}).ok());
+    const auto& matrix = state.PoseView().bone_poses[1].pose;
+    const auto center = world.ReadDebugSnapshot().bodies[0].position;
+    EXPECT_NEAR(center[0], -1.175f, 2e-5f);
+    EXPECT_NEAR(center[1], 1.5f, 2e-5f);
+    for (int axis = 0; axis < 3; ++axis)
+        EXPECT_NEAR(matrix[3][axis] + matrix[0][axis] + .125f * matrix[1][axis], center[axis], 2e-5f);
 }
 
 TEST(ModelStateTest, ExtractsPoseLocatorsAndReusesSchedule) {

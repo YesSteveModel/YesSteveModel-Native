@@ -4,7 +4,7 @@ file(GLOB_RECURSE storage_code_files CONFIGURE_DEPENDS src/*.cpp src/*.cc)
 add_library(ysm-storage STATIC ${storage_code_files})
 set_property(TARGET ysm-storage PROPERTY CXX_STANDARD 23)
 target_include_directories(ysm-storage PUBLIC include)
-target_link_libraries(ysm-storage PUBLIC ysm-core PRIVATE SQLiteCpp::SQLiteCpp mimalloc-static)
+target_link_libraries(ysm-storage PUBLIC ysm-core ysm-proto PRIVATE SQLiteCpp::SQLiteCpp mimalloc-static simdutf::simdutf)
 
 if (YSM_ENABLE_DEBUG_LOG)
     target_compile_definitions(ysm-storage PRIVATE

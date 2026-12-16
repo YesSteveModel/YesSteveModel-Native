@@ -1,6 +1,7 @@
 #include "projector.h"
 
 #include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
 #include <absl/status/status.h>
 #include <ylt/struct_pb.hpp>
 
@@ -15,8 +16,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -514,7 +513,7 @@ info_proto::ModelSettings ProjectModelSettings(
     result.height_scale = source.height_scale;
     result.width_scale = source.width_scale;
     result.render_layers_first = source.render_layers_first;
-    result.force_culling = source.all_cutout;
+    result.force_culling = source.force_culling;
     result.gui_no_lighting = source.gui_no_lighting;
     result.merge_multiline_expr = source.merge_multiline_expr;
     return result;
@@ -659,7 +658,7 @@ class ImageCollector final {
     std::uint32_t next_blob_id_;
     std::vector<Payload> blob_payloads_;
     std::vector<Payload> named_payloads_;
-    std::unordered_map<const container::LegacyImage*, CachedBlob> blob_cache_;
+    absl::flat_hash_map<const container::LegacyImage*, CachedBlob> blob_cache_;
 };
 
 absl::StatusOr<asset_proto::PBRTextureSet> ProjectTextureSet(
@@ -962,7 +961,7 @@ absl::StatusOr<info_proto::Info> ProjectInfo(container::LegacyModel& model,
     }
     result.settings = std::move(settings);
 
-    std::unordered_set<std::string> used_avatars;
+    absl::flat_hash_set<std::string> used_avatars;
     if (model.info.metadata) {
         const auto& source = *model.info.metadata;
         info_proto::Metadata metadata{};
@@ -1296,6 +1295,10 @@ absl::StatusOr<ImportResult> BuildProjection(container::LegacyModel& model,
 
 absl::StatusOr<ImportResult> Convert(container::LegacyModel model,
                                      std::uint64_t source_size) {
+    // Before v27 the field was absent. Later writers can still leave it unset.
+    if (model.info.origin_version == 0) {
+        model.info.origin_version = model.version;
+    }
     return BuildProjection(model, source_size);
 }
 }  // namespace ysm::legacy::v3::conversion

@@ -37,4 +37,4 @@ target_link_libraries(ysm-codec
         Vorbis::vorbis
         SpeexDSP::resampler
         blake3
-        cryptopp)
+        cryptopp-modern::cryptopp)

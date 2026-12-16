@@ -23,18 +23,14 @@ namespace {
 constexpr std::string_view kMarkerSchema = "CREATE TABLE marker(value INTEGER PRIMARY KEY CHECK(value=1)) STRICT;INSERT INTO marker(value) VALUES(1);"_sv;
 
 constexpr Layout kAdmissionLayout{
-    .filename = "admission.sqlite"_sv,
-    .role = 6,
-    .epoch = 0,
+    .file = kAdmissionFile,
     .revision = 1,
     .journal_mode = "delete"_sv,
     .schema = kMarkerSchema,
 };
 
 constexpr Layout kConsumersLayout{
-    .filename = "consumers.sqlite"_sv,
-    .role = 7,
-    .epoch = 0,
+    .file = kConsumersFile,
     .revision = 1,
     .journal_mode = "delete"_sv,
     .schema = kMarkerSchema,
@@ -74,13 +70,13 @@ std::pair<std::unique_ptr<Coordinator>, Result> Coordinator::Open(
     try {
         if (wait.stop()) return {nullptr, Error(Failure::kCancelled, "Registration cancelled"_sv)};
         auto& impl = resource->Pimpl();
-        const auto admission_path = NativePath(scope / kAdmissionLayout.filename);
+        const auto admission_path = NativePath(scope / kAdmissionLayout.file.Filename());
         // Cleanup must check the same path spelling that was used to open the databases.
         impl.scope = admission_path.parent_path();
         impl.admission = OpenConnection(admission_path, kAdmissionLayout, wait, schema_committed);
         Hooks admission_hooks(*impl.admission, wait);
         impl.admission->exec("BEGIN IMMEDIATE"); impl.gate = true;
-        impl.consumers = OpenConnection(impl.scope / kConsumersLayout.filename, kConsumersLayout, wait, schema_committed);
+        impl.consumers = OpenConnection(impl.scope / kConsumersLayout.file.Filename(), kConsumersLayout, wait, schema_committed);
         Hooks consumer_hooks(*impl.consumers, wait);
         impl.Shared();
         if (wait.stop()) return {nullptr, Error(Failure::kCancelled, "Registration cancelled"_sv)};
@@ -99,8 +95,8 @@ Result Coordinator::BeginCleanup(const CancellationState& cancelled) {
     if (wait.stop()) return Error(Failure::kCancelled, "Cleanup cancelled"_sv);
     Hooks hooks(*impl.admission, wait);
     try {
-        CheckLocation(impl.scope / kAdmissionLayout.filename, false);
-        CheckLocation(impl.scope / kConsumersLayout.filename, false);
+        CheckLocation(impl.scope / kAdmissionLayout.file.Filename(), false);
+        CheckLocation(impl.scope / kConsumersLayout.file.Filename(), false);
         impl.admission->exec("BEGIN IMMEDIATE"); impl.gate = true;
         impl.consumers->exec("ROLLBACK"); impl.shared = false;
         try {
@@ -135,8 +131,8 @@ Result Coordinator::EndCleanup() {
     Hooks admission_hooks(*impl.admission, recovery);
     Hooks consumer_hooks(*impl.consumers, recovery);
     try {
-        CheckLocation(impl.scope / kAdmissionLayout.filename, false);
-        CheckLocation(impl.scope / kConsumersLayout.filename, false);
+        CheckLocation(impl.scope / kAdmissionLayout.file.Filename(), false);
+        CheckLocation(impl.scope / kConsumersLayout.file.Filename(), false);
         if (impl.exclusive) { impl.consumers->exec("ROLLBACK"); impl.exclusive = false; }
         if (!impl.shared) impl.Shared();
         impl.admission->exec("ROLLBACK"); impl.gate = false;

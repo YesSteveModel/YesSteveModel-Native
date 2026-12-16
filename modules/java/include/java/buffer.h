@@ -106,8 +106,9 @@ class BufferInput : public BufferBase<BufferInput<kReadOnly, kSafe>> {
 
     size_t size() const { return mem_.size(); }
 
+    // Safe array input allocates a copy; the owning JNI entry translates allocation failure.
     static absl::StatusOr<BufferInput> Get(JNIEnv_* env,
-            jobject buf, jlong buf_flags, std::optional<size_t> required = std::nullopt) noexcept {
+            jobject buf, jlong buf_flags, std::optional<size_t> required = std::nullopt) noexcept(!kSafe) {
         const auto [size, offset, type] =
             BufferInputFlags::unpack(buf_flags);
         YSM_BIT_ENUM_VALIDATE(type);

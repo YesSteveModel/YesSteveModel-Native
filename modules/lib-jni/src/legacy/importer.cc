@@ -13,14 +13,12 @@
 
 namespace ysm::legacy::java {
 namespace {
-absl::StatusOr<jobject> Import(JNIEnv_* env, jobject source,
-                               jlong source_flags) {
+absl::StatusOr<jobject> Import(JNIEnv_* env, jobject source) {
     if (source == nullptr) {
         return NewFailureResult(
             env, absl::InvalidArgumentError("Legacy source buffer is null"));
     }
-    YSM_DECLARE_OR_RETURN(
-        bytes, ::ysm::java::BufferInput<true>::Get(env, source, source_flags));
+    YSM_DECLARE_OR_RETURN(bytes, ::ysm::java::GetDirectBuffer(env, source));
     auto result = ::ysm::legacy::v3::Import(bytes);
     if (!result.ok()) {
         return NewFailureResult(env, result.status());
@@ -30,10 +28,10 @@ absl::StatusOr<jobject> Import(JNIEnv_* env, jobject source,
 }  // namespace
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/legacy/NativeLegacyImporter;nImport(Ljava/lang/"
-    "Object;J)Lcom/elfmcys/ysm/natives/legacy/NativeLegacyImportResult$Output;",
-    (source, source_flags)) {
-    return Import(env, source, source_flags);
+    "Lcom/elfmcys/ysm/natives/legacy/NativeLegacyImporter;nImport(Ljava/nio/"
+    "ByteBuffer;)Lcom/elfmcys/ysm/natives/legacy/NativeLegacyImportResult$Output;",
+    (source)) {
+    return Import(env, source);
 }
 
 YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/legacy/NativeLegacyImporter;nShare(J)J",

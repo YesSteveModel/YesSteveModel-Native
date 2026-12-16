@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index a1293db..2f58481 100644
+index a6637f9..bf386ca 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -749,14 +749,8 @@ if(WITH_TURBOJPEG OR WITH_TOOLS OR WITH_TESTS)
+@@ -759,14 +759,8 @@ if(WITH_TURBOJPEG OR WITH_TOOLS OR WITH_TESTS)
      set(SPNG_STATIC_SOURCES $<TARGET_OBJECTS:spng-static>)
      unset(SPNG_LIBRARY)
    endif()

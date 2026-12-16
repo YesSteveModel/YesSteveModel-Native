@@ -8,7 +8,7 @@ class TracyConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
     name = "tracy"
-    version = "0.14.1"
+    version = "0.15.0"
     license = "BSD-3-Clause"
     description = "A real time, nanosecond resolution, remote telemetry profiler"
     homepage = "https://github.com/wolfpld/tracy"
@@ -19,7 +19,7 @@ class TracyConan(ConanFile):
 
     def requirements(self):
         self.requires(
-            "mimalloc/3.6.0@ysm/stable",
+            "mimalloc/3.7.2@ysm/stable",
             transitive_headers=True,
             transitive_libs=True,
         )

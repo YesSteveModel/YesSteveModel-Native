@@ -23,9 +23,11 @@ JNI 胶合遵循[Java 符号依赖原则](../development_guide.md#java-符号依
 
 `ObjectArray` 创建对象数组。`Read*Array`、`Write*Array` 和 `*Array` 覆盖 JNI primitive array，并校验 offset/range。
 
-- 默认 `kSafe = false` 可使用 `GetPrimitiveArrayCritical`；pin 期间不得调用 JNI 或阻塞。
+- 连续且元素表示兼容的范围直接使用 region API。需要转换元素时，默认的 `kSafe = false` 可使用 `GetPrimitiveArrayCritical`。pin 期间不得调用 JNI 或阻塞。
 - `kSafe = true` 使用 region API 和 native 临时副本。
 - `Critical*Array<kReadOnly>` / `CriticalBuffer<kReadOnly>` 是 move-only RAII；只读实例以 `JNI_ABORT` 释放。
+
+压缩、解压、大块哈希、图像探测与解码、旧版导入和音频归一化用 `GetDirectBuffer` 借用 direct `ByteBuffer`。JNI 按 capacity 读取，Java 必须传入只覆盖有效范围的切片并保活 owner。长操作持有 critical array 会延迟 JVM 回收堆内存。Blake3 的小数组入口最多用 region 读取 4096 字节到栈上，固定长度摘要也使用 region。
 
 `BufferInput<kReadOnly, kSafe>` 统一读取 `byte[]` 与 direct buffer。Java 用 `BufferArgument.packInput()` 提供对象和 flags；native 测试可用 `BufferInputFlags::pack(size, offset, type)`，并处理其 status。`Get` 的可选 `required` 参数检查最小长度，不会把 view 截断成该长度。
 
@@ -104,15 +106,25 @@ public final class NativeCopyExample {
 
 几何 bake 和缓存读取允许 Java 随结果传入 `Runnable`。Native 把全局引用保存在几何的共享 deleter 中，该回调只保留诊断归属和资源名。最后一份引用释放 backing 后，deleter 取得当前 JNI 线程的环境，执行回调并释放全局引用。渲染状态替换几何时，旧引用的释放发生在临界数组解除 pin 之后。
 
+几何烘焙和物理资产创建共用 [`DeliverAssetHandle`](../../modules/lib-jni/src/asset_result.h)。`Status` 拒绝时，将原因写入调用方本次借出的单元素 `byte[][]`，骨名沿用 Protobuf 的标准 UTF-8。已有 pending exception 时直接交回 JVM。零句柄仍表示失败，即使 JNI 兜底路径没有交付文本。原始状态继续返回给 JNI 入口供 native 内部调试。Java 从返回参数取得原因，独立决定是否输出。
+
 ### 存储业务对象与结果
 
 `PlayerData`、`CacheCatalog` 和 `CacheRemote` 等存储能力提供业务操作及完整值，公开声明与 SQLite 隔离。Java owner 串行化同一对象的调用和关闭，native 私有实现拥有连接与复用语句。通用取消借用覆盖同步 entry。协调器恢复与释放使用独立的无取消上下文。
 
-无载荷结果与 usage 单值通过 `long[]` 交付。前四项为业务结果、稳定失败类别、事务阶段和值数量。事务阶段的编码依次为 `0` 未提交、`1` 已提交、`2` 已回滚、`3` 未知。事务清理会保留已有的提交凭据。若提交报错且连接已退出事务，SQLite 的 autocommit 状态可能无法区分提交和回滚，此时返回未知。Usage 命中时第五项为 UTC 秒。Native 在业务变更前分配数组。
+每个 JNI 数据库句柄分别保留请求区和回复区，关闭时一起释放。两个方向独立增长，回复扩容不会使 Java 缓存的请求地址失效。请求区由 `nReserveRequest` 按需分配，Java 在首次非空请求和扩容时获取直接视图，并在同一对象的同步窗口内复用视图与 Quickbuf 写入器。扩容前先丢弃旧视图，避免异常路径复用失效地址。
 
-打开操作与复杂完整值返回独立结果 handle。Native 在执行前建立结果 owner，尚未返回的 handle 由 RAII 回收。Java 立即采用 handle，读取结果头与具名业务字段，复制完整值后关闭结果。结果不保留活动 cursor，也不借用下次调用会覆盖的 scratch。
+请求只传本次编码的字节数，native 校验长度后直接解析请求区，零长度表示空消息，容量内的尾部字节无效。玩家 UUID 通过两个 `long` 传递，SQLite 仍保存网络字节序的 16 字节值。
 
-打开结果先保留业务对象。`nTakeOwner` 只交付一次独立 typed handle；Java 构造失败通过 adoption 释放该 handle。关闭结果不会释放已经转交的业务 handle。提取失败、JNI fallback 和构造失败属于交付失败，不能证明写入未提交。SQLite 扩展码与原始诊断只进入 native 日志，不进入 Java 结果。
+普通操作直接借出包含业务结果、失败类别、事务阶段和行数据的 `StorageReply`。即使结果为空也显式传递行数，避免在事务阶段之后截断的回复被误认成空页。Java 必须在同步窗口内解码为独立值。下一次操作或关闭即可使回复视图失效。
+
+按位置返回的批量查找保留重复键和缺失位置，避免用结果数量推断命中关系。文件编号预留允许返回短页，调用方只能消费实际返回的编号。批量写入即使需要多条 SQL 也仅交付一个事务状态，单项没有独立的重试资格。
+
+打开前建立句柄，即使打开失败也能通过 `nOpenReply` 借出拒绝原因。返回前由 native RAII 负责清理，Java 接管后若构造、解码或接纳失败则立即释放句柄。
+
+数据库操作结束后、构造回复前记录事务阶段。编码或借用失败时可经 `nFailurePhase` 补取一次，已借出的回复无法解码时也适用。上一次成功交付的阶段不能用于推断下一次调用的结果。若提交报错且连接已退出事务，SQLite 的 autocommit 状态可能无法区分提交和回滚，此时返回未知。SQLite 扩展码与原始诊断只进入 native 日志。
+
+[生成脚本](../../modules/proto/generate_storage.py) 接受 Protobuf 源根目录及 `--protoc`、`--plugin` 路径，使用 `--check` 可比对已提交的消息头与枚举头。存储层直接使用生成的枚举，JNI 标量也采用同一套编号。数据库角色、产物种类和烘焙种类的编号已持久化，不能随声明顺序变化。结构反射采用成员顺序作为字段号，生成插件会丢弃原始编号。生成和检查均核对扁平消息的字段名、编号与反射顺序，新增字段需按连续编号追加。
 
 打开入口借用 Java 传入的可空 `IntConsumer`。仅由实际创建方在 schema 提交后同步调用 `accept(int)`，参数为持久化角色码。之后才配置 journal mode 并返回打开结果。回调负责诊断，抛出的异常在 JNI 边界清除。Java 引用、方法句柄和 `JNIEnv` 的借用限于本次打开。
 

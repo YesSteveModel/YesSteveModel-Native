@@ -1,0 +1,89 @@
+diff --git a/src/core/allocate.cpp b/src/core/allocate.cpp
+index 4532c5d..1132233 100644
+--- a/src/core/allocate.cpp
++++ b/src/core/allocate.cpp
+@@ -14,14 +14,7 @@
+ #include <cryptopp/misc.h>
+ #include <cryptopp/trap.h>
+ 
+-// for memalign
+-#if defined(CRYPTOPP_MEMALIGN_AVAILABLE) || defined(CRYPTOPP_MM_MALLOC_AVAILABLE) || defined(QNX)
+-# include <malloc.h>
+-#endif
+-// for posix_memalign
+-#if defined(CRYPTOPP_POSIX_MEMALIGN_AVAILABLE)
+-# include <stdlib.h>
+-#endif
++#include <mimalloc.h>
+ 
+ NAMESPACE_BEGIN(CryptoPP)
+ 
+@@ -39,27 +32,10 @@ void CallNewHandler()
+ 
+ void * AlignedAllocate(size_t size)
+ {
+-	byte *p;
+-#if defined(CRYPTOPP_MM_MALLOC_AVAILABLE)
+-	while ((p = (byte *)_mm_malloc(size, 16)) == NULLPTR)
+-#elif defined(CRYPTOPP_MEMALIGN_AVAILABLE)
+-	while ((p = (byte *)memalign(16, size)) == NULLPTR)
+-#elif defined(CRYPTOPP_MALLOC_ALIGNMENT_IS_16)
+-	while ((p = (byte *)malloc(size)) == NULLPTR)
+-#elif defined(CRYPTOPP_POSIX_MEMALIGN_AVAILABLE)
+-	while (posix_memalign(reinterpret_cast<void**>(&p), 16, size) != 0)
+-#else
+-	while ((p = (byte *)malloc(size + 16)) == NULLPTR)
+-#endif
++	void *p;
++	while ((p = mi_malloc_aligned(size, 16)) == NULLPTR)
+ 		CallNewHandler();
+ 
+-#ifdef CRYPTOPP_NO_ALIGNED_ALLOC
+-	size_t adjustment = 16-((size_t)p%16);
+-	CRYPTOPP_ASSERT(adjustment > 0);
+-	p += adjustment;
+-	p[-1] = (byte)adjustment;
+-#endif
+-
+ 	// If this assert fires then there are problems that need
+ 	// to be fixed. Please open a bug report.
+ 	CRYPTOPP_ASSERT(IsAlignedOn(p, 16));
+@@ -68,35 +44,20 @@ void * AlignedAllocate(size_t size)
+ 
+ void AlignedDeallocate(void *p)
+ {
+-	// Guard pointer due to crash on AIX when CRYPTOPP_NO_ALIGNED_ALLOC
+-	// is in effect. The guard was previously in place in SecBlock,
+-	// but it was removed at f4d68353ca7c as part of GH #875.
+-	CRYPTOPP_ASSERT(p);
+-
+-	if (p != NULLPTR)
+-	{
+-#ifdef CRYPTOPP_MM_MALLOC_AVAILABLE
+-		_mm_free(p);
+-#elif defined(CRYPTOPP_NO_ALIGNED_ALLOC)
+-		p = (byte *)p - ((byte *)p)[-1];
+-		free(p);
+-#else
+-		free(p);
+-#endif
+-	}
++	mi_free(p);
+ }
+ 
+ CRYPTOPP_NOINLINE void * UnalignedAllocate(size_t size)
+ {
+ 	void *p;
+-	while ((p = malloc(size)) == NULLPTR)
++	while ((p = mi_malloc(size)) == NULLPTR)
+ 		CallNewHandler();
+ 	return p;
+ }
+ 
+ void UnalignedDeallocate(void *p)
+ {
+-	free(p);
++	mi_free(p);
+ }
+ 
+ NAMESPACE_END

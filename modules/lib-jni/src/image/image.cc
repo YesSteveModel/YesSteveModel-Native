@@ -23,8 +23,8 @@ jint ImageFailure(const absl::Status& status) {
 }  // namespace
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/image/Image$Native;nDecode(Ljava/lang/Object;JIIIJJ)I",
-    (input, input_flags, format_value, width, height, dst, dst_size)) {
+    "Lcom/elfmcys/ysm/natives/image/Image$Native;nDecode(Ljava/nio/ByteBuffer;IIIJJ)I",
+    (input, format_value, width, height, dst, dst_size)) {
     YSM_DECLARE_OR_RETURN(format,
                           EnumCast<codec::ImageFormat>(format_value));
     YSM_ASSERT(width > 0 && height > 0,
@@ -35,37 +35,24 @@ YSM_JNI_ENTRY(
                absl::InvalidArgumentError("Invalid output buf"sv));
     BufferView out_buf{reinterpret_cast<Byte*>(dst),
                        static_cast<size_t>(dst_size)};
-    size_t input_size;
-    absl::Status decoded;
-    {
-        YSM_DECLARE_OR_RETURN(
-            in_buf, java::BufferInput<true>::Get(env, input, input_flags));
-        input_size = in_buf.size();
-        decoded = codec::ImageDecode(
-            in_buf,
-            {static_cast<uint32_t>(width), static_cast<uint32_t>(height),
-             format, 1},
-            out_buf);
-    }
+    YSM_DECLARE_OR_RETURN(in_buf, java::GetDirectBuffer(env, input));
+    auto decoded = codec::ImageDecode(
+        in_buf,
+        {static_cast<uint32_t>(width), static_cast<uint32_t>(height), format, 1},
+        out_buf);
     if (!decoded.ok()) return ImageFailure(decoded);
     YSM_LOG_DEBUG(
         "Decoded image: format={}, dimensions={}x{}, input={} bytes, "
         "output={} bytes",
-        format_value, width, height, input_size, out_buf.size());
+        format_value, width, height, in_buf.size(), out_buf.size());
     return kSuccess;
 }
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/image/Image$Native;nProbe(Ljava/lang/Object;J[I)I",
-    (input, input_flags, results)) {
-    size_t input_size;
-    absl::StatusOr<codec::ImageInfo> probed;
-    {
-        YSM_DECLARE_OR_RETURN(
-            in_buf, java::BufferInput<true>::Get(env, input, input_flags));
-        input_size = in_buf.size();
-        probed = codec::ImageProbe(in_buf);
-    }
+    "Lcom/elfmcys/ysm/natives/image/Image$Native;nProbe(Ljava/nio/ByteBuffer;[I)I",
+    (input, results)) {
+    YSM_DECLARE_OR_RETURN(in_buf, java::GetDirectBuffer(env, input));
+    auto probed = codec::ImageProbe(in_buf);
     if (!probed.ok()) return ImageFailure(probed.status());
 
     const auto& info = *probed;
@@ -78,7 +65,7 @@ YSM_JNI_ENTRY(
                absl::InternalError("Failed to publish image probe result."sv));
     YSM_LOG_DEBUG("Probed image: format={}, dimensions={}x{}, input={} bytes",
                   static_cast<int>(info.format), info.width, info.height,
-                  input_size);
+                  in_buf.size());
     return kSuccess;
 }
 }  // namespace ysm::lib::image

@@ -9,7 +9,7 @@ class SimdutfConan(ConanFile):
     python_requires_extend = "ysm_dependency_base.YsmDependencyBaseConan"
 
     name = "simdutf"
-    version = "9.4.0"
+    version = "9.5.1"
     license = "Apache-2.0 OR MIT"
     package_type = "static-library"
     settings = "os", "arch", "compiler", "build_type"

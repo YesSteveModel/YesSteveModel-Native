@@ -1,0 +1,14 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -689,9 +689,7 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 	mStepListenersMutex.unlock();
+ 
+ 	// Return any errors
+-	EPhysicsUpdateError errors = static_cast<EPhysicsUpdateError>(context.mErrors.load(memory_order_acquire));
+-	JPH_ASSERT(errors == EPhysicsUpdateError::None, "An error occurred during the physics update, see EPhysicsUpdateError for more information");
+-	return errors;
++	return static_cast<EPhysicsUpdateError>(context.mErrors.load(memory_order_acquire));
+ }
+ 
+ void PhysicsSystem::JobStepListeners(PhysicsUpdateContext::Step *ioStep)

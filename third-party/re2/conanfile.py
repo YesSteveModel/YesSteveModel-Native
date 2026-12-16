@@ -8,7 +8,7 @@ class Re2Conan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     exports_sources = "patches/*", "src/*"
     name = "re2"
-    version = "2025-11-05"
+    version = "2026-12-08"
     license = "BSD-3-Clause"
     description = "RE2 regular expression library"
     homepage = "https://github.com/google/re2"

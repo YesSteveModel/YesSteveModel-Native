@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -14,13 +15,14 @@
 
 namespace ysm::storage {
 
-enum class BakeKind : std::int32_t { kGeometry, kAnimation };
+using BakeKind = proto::storage::StorageBakeKind;
 struct BakePartition {
     BakeKind kind = BakeKind::kGeometry;
     std::string cache_version;
     std::string container;
     std::string binding;
     std::string purpose;
+    bool operator==(const BakePartition&) const = default;
 };
 struct BakeKey {
     BakePartition partition;
@@ -30,9 +32,10 @@ struct BakeKey {
     std::string engine_package;
     std::string compilation;
     std::string frozen;
+    bool operator==(const BakeKey&) const = default;
 };
 struct BakeObject {
-    CacheFile file;
+    CacheLocation location;
     BakeKey key;
 };
 
@@ -45,12 +48,17 @@ public:
         const std::filesystem::path& root, bool read_only, const CancellationState& cancelled,
         SchemaCommitted schema_committed = kIgnoreSchemaCommit);
     ~BakeIndex();
-    Values<CacheFile> LookupExact(const BakeKey& key, const CancellationState& cancelled);
+    Values<std::uint64_t> Allocate(const CancellationState& cancelled, std::size_t count = 1);
+    Values<CacheMatch> LookupExactMany(std::span<const BakeKey> keys, const CancellationState& cancelled);
+    Values<CacheLocation> LookupExact(const BakeKey& key, const CancellationState& cancelled);
     Values<bool> HasPartition(const BakePartition& partition, const CancellationState& cancelled);
     Values<bool> OwnsFile(std::uint64_t file_id, const CancellationState& cancelled);
+    Result PublishMany(std::span<const BakeObject> rows, const CancellationState& cancelled);
     Result Publish(const BakeObject& object, const CancellationState& cancelled);
     Values<BakeObject> PageObjects(std::optional<std::uint64_t> after_id, const CancellationState& cancelled);
+    Result RevokeMany(std::span<const CacheLocation> rows, const CancellationState& cancelled);
     Result Revoke(const CacheLocation& location, const CancellationState& cancelled);
+    Result ForgetMany(std::span<const CacheLocation> rows, const CancellationState& cancelled);
     Result Forget(const CacheLocation& location, const CancellationState& cancelled);
     BakeIndex(const BakeIndex&) = delete;
     BakeIndex& operator=(const BakeIndex&) = delete;

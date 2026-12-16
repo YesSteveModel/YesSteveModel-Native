@@ -32,14 +32,23 @@ bool IsFinite(YSM_SIMD_TAG tag, std::span<const float> values) noexcept {
         values, [](float value) { return std::isfinite(value); });
 }
 
+template <bool kDelta>
 YSM_SIMD_TARGET
 void ApplyLocalState(YSM_SIMD_TAG tag, const bake::BakedModelBones::BoneInfo& bone,
-                     const BoneAttribute& attribute, math::PoseStack& pose_stack) {
-    pose_stack.Translate(tag, (bone.pivot[0] - attribute.position[0]) * kModelUnit,
-                         (bone.pivot[1] + attribute.position[1]) * kModelUnit,
-                         (bone.pivot[2] + attribute.position[2]) * kModelUnit);
+                     const BoneAttribute& attribute, math::PoseStack& pose_stack,
+                     std::span<const float> delta = {}) {
+    float x = (bone.pivot[0] - attribute.position[0]) * kModelUnit;
+    float y = (bone.pivot[1] + attribute.position[1]) * kModelUnit;
+    float z = (bone.pivot[2] + attribute.position[2]) * kModelUnit;
+    if constexpr (kDelta) {
+        x += delta[0];
+        y += delta[1];
+        z += delta[2];
+    }
+    pose_stack.Translate(tag, x, y, z);
     pose_stack.RotateZYX(tag, attribute.rotation[0], attribute.rotation[1],
                          attribute.rotation[2]);
+    if constexpr (kDelta) pose_stack.RotateQuat(tag, delta[3], delta[4], delta[5], delta[6]);
     pose_stack.Scale(tag, attribute.scale[0], attribute.scale[1],
                      attribute.scale[2]);
     pose_stack.Translate(tag, -bone.pivot[0] * kModelUnit,
@@ -65,14 +74,14 @@ bool IsPackedInteger(YSM_SIMD_TAG tag, float value,
 
 template <>
 struct ModelState::Extraction<YSM_SIMD_TAG> {
-    template <bool kLocal>
+    template <bool kLocal, bool kHasPhysics>
     YSM_SIMD_TARGET
     YSM_INLINE static absl::StatusOr<ExtractOutput> Run(
         ModelState& state,
         YSM_SIMD_TAG tag,
         const std::shared_ptr<bake::BakedModel>& baked_model,
         std::span<const BoneAttribute> bone_attributes,
-        size_t locator_capacity, size_t root_index) {
+        size_t locator_capacity, size_t root_index, BonePhysicsDeltaSpan physics = {}) {
         auto& locator_bone_indices_scratch_ = state.locator_bone_indices_scratch_;
         auto& valid_ = state.valid_;
         auto& schedule_valid_ = state.schedule_valid_;
@@ -99,6 +108,10 @@ struct ModelState::Extraction<YSM_SIMD_TAG> {
 
         const auto& bones = baked_model->Bones();
         const auto bone_count = bones.list.size();
+        if constexpr (kHasPhysics) {
+            assert(physics.packed_deltas.size() == 7 * physics.bone_indices.size());
+            assert(physics.bone_indices.back() < bone_count);
+        }
         YSM_PROFILE_VALUE(bone_count);
         YSM_ASSERT(bone_count <= static_cast<size_t>(
                                      std::numeric_limits<uint16_t>::max()) + 1ULL &&
@@ -129,6 +142,7 @@ struct ModelState::Extraction<YSM_SIMD_TAG> {
         pose_stack.Reserve(bone_count + 1);
 
         uint32_t locator_count = 0;
+        size_t delta_slot = 0;
         for (size_t bone_index = begin; bone_index < end;) {
             const auto& bone = bones.list[bone_index];
             const auto& attribute = bone_attributes[bone_index];
@@ -155,7 +169,19 @@ struct ModelState::Extraction<YSM_SIMD_TAG> {
                            std::trunc(locator_sequence) == locator_sequence,
                        absl::InvalidArgumentError("Invalid locator sequence."));
 
-            ApplyLocalState(tag, bone, attribute, pose_stack);
+            if constexpr (kHasPhysics) {
+                // A skipped subtree can contain several sparse output slots.
+                while (delta_slot < physics.bone_indices.size() && physics.bone_indices[delta_slot] < bone_index)
+                    ++delta_slot;
+                if (delta_slot < physics.bone_indices.size() && physics.bone_indices[delta_slot] == bone_index) {
+                    ApplyLocalState<true>(tag, bone, attribute, pose_stack, physics.packed_deltas.subspan(7 * delta_slot, 7));
+                    ++delta_slot;
+                } else {
+                    ApplyLocalState<false>(tag, bone, attribute, pose_stack);
+                }
+            } else {
+                ApplyLocalState<false>(tag, bone, attribute, pose_stack);
+            }
             const auto& pose = pose_stack.Last();
             if (!IsFinite(tag, std::span(&pose.pose[0][0], 16)) ||
                 !IsFinite(tag, std::span(&pose.normal[0][0], 9))) {
@@ -227,8 +253,12 @@ YSM_SIMD_TARGET
 absl::StatusOr<ModelState::ExtractOutput> ModelState::Extract<YSM_SIMD_TAG>(
     YSM_SIMD_TAG tag,
     const std::shared_ptr<bake::BakedModel>& baked_model,
-    std::span<const BoneAttribute> bone_attributes, size_t locator_capacity) {
-    return Extraction<YSM_SIMD_TAG>::Run<false>(
+    std::span<const BoneAttribute> bone_attributes, size_t locator_capacity, BonePhysicsDeltaSpan physics) {
+    if (!physics.bone_indices.empty()) {
+        return Extraction<YSM_SIMD_TAG>::Run<false, true>(
+            *this, tag, baked_model, bone_attributes, locator_capacity, 0, physics);
+    }
+    return Extraction<YSM_SIMD_TAG>::Run<false, false>(
         *this, tag, baked_model, bone_attributes, locator_capacity, 0);
 }
 
@@ -239,7 +269,7 @@ absl::StatusOr<ModelState::ExtractOutput> ModelState::ExtractSubtree<YSM_SIMD_TA
     const std::shared_ptr<bake::BakedModel>& baked_model,
     std::span<const BoneAttribute> bone_attributes, size_t locator_capacity,
     size_t root_index) {
-    return Extraction<YSM_SIMD_TAG>::Run<true>(
+    return Extraction<YSM_SIMD_TAG>::Run<true, false>(
         *this, tag, baked_model, bone_attributes, locator_capacity, root_index);
 }
 }  // namespace ysm::gfx::renderer

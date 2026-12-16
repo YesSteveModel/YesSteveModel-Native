@@ -34,6 +34,21 @@ void PoseStack::RotateZYX<YSM_SIMD_TAG>(YSM_SIMD_TAG tag, float x, float y, floa
 
 template <>
 YSM_SIMD_TARGET
+void PoseStack::RotateQuat<YSM_SIMD_TAG>(YSM_SIMD_TAG tag, float x, float y, float z, float w) noexcept {
+    const float xx = 2 * x * x, yy = 2 * y * y, zz = 2 * z * z;
+    const float xy = 2 * x * y, xz = 2 * x * z, yz = 2 * y * z;
+    const float wx = 2 * w * x, wy = 2 * w * y, wz = 2 * w * z;
+    mat4 rotation4{{1 - yy - zz, xy + wz, xz - wy, 0}, {xy - wz, 1 - xx - zz, yz + wx, 0},
+                   {xz + wy, yz - wx, 1 - xx - yy, 0}, {0, 0, 0, 1}};
+    mat3 rotation3;
+    glm_mat4_pick3(rotation4, rotation3);
+    auto& current = poses_[pose_index_];
+    Mat4Mul(tag, current.pose, rotation4, current.pose);
+    glm_mat3_mul(current.normal, rotation3, current.normal);
+}
+
+template <>
+YSM_SIMD_TARGET
 void PoseStack::Translate<YSM_SIMD_TAG>(YSM_SIMD_TAG, float x, float y, float z) noexcept {
     if (x == 0 && y == 0 && z == 0) {
         return;

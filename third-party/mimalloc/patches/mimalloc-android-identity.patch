@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e6b7dfe..80d738a 100644
+index 1b9a326..6de7021 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -616,12 +616,12 @@ if(MI_DEBUG_UBSAN)
+@@ -709,12 +709,12 @@ if(MI_DEBUG_FUZZ)
    endif()
  endif()
  

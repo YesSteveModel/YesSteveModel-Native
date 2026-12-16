@@ -24,7 +24,7 @@ class GoogleTestConan(ConanFile):
             transitive_libs=True,
         )
         self.requires(
-            "re2/2025-11-05@ysm/stable",
+            "re2/2026-12-08@ysm/stable",
             transitive_headers=True,
             transitive_libs=True,
         )

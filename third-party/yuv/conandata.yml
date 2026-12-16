@@ -1,13 +1,13 @@
 sources:
-  0.0.1974:
+  0.0.1991:
     url: https://github.com/lemenkov/libyuv
-    commit: 47ba8e2160b71a7cf95c0720cd8944ab771e533e
+    commit: 3883727f99e069481e9324d22b2912ad0d25e619
 patches:
-  0.0.1974:
+  0.0.1991:
   - patch_file: patches/yuv.patch
   - patch_file: patches/yuv-static-only.patch
 requirements:
-- mimalloc/3.6.0@ysm/stable
+- mimalloc/3.7.2@ysm/stable
 build:
   global_link_targets:
   - mimalloc-static

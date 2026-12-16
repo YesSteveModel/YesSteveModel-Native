@@ -29,7 +29,8 @@ def check(binary: Path) -> None:
         assert crashed.returncode == 72, crashed.stdout + crashed.stderr
         checked = run_child(binary, scope, "VerifyInterruptedInitialization")
         assert checked.returncode == 0, checked.stdout + checked.stderr
-        with closing(sqlite3.connect(scope / "preferences-c2.sqlite")) as target:
+        database, = scope.glob("*.sqlite")
+        with closing(sqlite3.connect(database)) as target:
             assert target.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert target.execute("SELECT count(*) FROM sqlite_schema").fetchone() == (0,)
             assert target.execute("PRAGMA application_id").fetchone() == (0,)

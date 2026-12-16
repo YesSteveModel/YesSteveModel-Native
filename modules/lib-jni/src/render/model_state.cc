@@ -20,7 +20,8 @@ template <bool kLocal>
 absl::Status Extract(JNIEnv_* env, jlong state_ptr, jlong baked_model_ptr,
                      jfloatArray bone_attributes_array,
                      jshortArray locator_bone_indices_array,
-                     jlongArray output_array, jint root_index = 0) {
+                     jlongArray output_array, jint root_index = 0,
+                     jshortArray delta_indices = nullptr, jfloatArray delta_values = nullptr) {
     YSM_DECLARE_OR_RETURN(
         state, java::CastOpaquePtr<gfx::renderer::ModelState>(state_ptr));
     state->Invalidate();
@@ -37,6 +38,10 @@ absl::Status Extract(JNIEnv_* env, jlong state_ptr, jlong baked_model_ptr,
     }
     const auto locator_capacity =
         env->GetArrayLength(locator_bone_indices_array);
+    const auto slots = delta_indices ? env->GetArrayLength(delta_indices) : 0;
+    const auto values = delta_values ? env->GetArrayLength(delta_values) : 0;
+    YSM_ASSERT(size_t(values) == 7 * size_t(slots),
+               absl::InvalidArgumentError("Invalid bone delta buffer size."));
     // The replaced model's final deleter can report through JNI after the array is unpinned.
     const auto previous = state->Model() != baked_model ? state->Model() : nullptr;
     gfx::renderer::ModelState::ExtractOutput output;
@@ -56,6 +61,12 @@ absl::Status Extract(JNIEnv_* env, jlong state_ptr, jlong baked_model_ptr,
                 bone_attributes.data());
         const auto attribute_count =
             bone_attributes.size() / gfx::renderer::BoneAttribute::kFloatCount;
+        YSM_DECLARE_OR_RETURN(indices, java::CriticalShortArray<true>::PinRange(env, delta_indices, 0, slots));
+        YSM_DECLARE_OR_RETURN(packed, java::CriticalFloatArray<true>::PinRange(env, delta_values, 0, values));
+        const gfx::renderer::BonePhysicsDeltaSpan delta{
+            {reinterpret_cast<const uint16_t*>(indices.data()), indices.size()}, packed.span()};
+        YSM_ASSERT(delta.bone_indices.empty() || delta.bone_indices.back() < attribute_count,
+                   absl::InvalidArgumentError("Invalid physics bone index."));
         YSM_DECLARE_OR_RETURN(
             extracted,
             magic_enum::enum_switch(
@@ -70,7 +81,7 @@ absl::Status Extract(JNIEnv_* env, jlong state_ptr, jlong baked_model_ptr,
                     } else {
                         return state->Extract(
                             tag, baked_model, {attributes, attribute_count},
-                            static_cast<size_t>(locator_capacity));
+                            static_cast<size_t>(locator_capacity), delta);
                     }
                 },
                 simd::kSupported));
@@ -124,11 +135,11 @@ YSM_JNI_ENTRY(
 }
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/render/NativeModelState;nExtract(JJ[F[S[J)Z",
+    "Lcom/elfmcys/ysm/natives/render/NativeModelState;nExtract(JJ[F[S[J[S[F)Z",
     (state_ptr, baked_model_ptr, bone_attributes_array,
-     locator_bone_indices_array, output_array)) {
+     locator_bone_indices_array, output_array, indices, packed)) {
     return Extract<false>(env, state_ptr, baked_model_ptr, bone_attributes_array,
-                          locator_bone_indices_array, output_array);
+                          locator_bone_indices_array, output_array, 0, indices, packed);
 }
 
 YSM_JNI_ENTRY(

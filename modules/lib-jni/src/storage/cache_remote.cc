@@ -1,4 +1,4 @@
-#include "bridge.h"
+#include "wire.h"
 
 #include <algorithm>
 #include <span>
@@ -8,89 +8,89 @@
 
 namespace ysm::lib::storage_bridge {
 
-namespace {
-
-template <typename Function>
-absl::StatusOr<jlongArray> CompleteUsage(JNIEnv_* env, Function&& function) {
-    const auto result = function();
-    if (result.values.size() > 1) return absl::InternalError("Invalid usage result count"_sv);
-    const auto header = Header(result.result, result.values.size());
-    std::array<jlong, 5> values;
-    std::copy(header.begin(), header.end(), values.begin());
-    if (!result.values.empty()) values[4] = result.values.front();
-    auto array = java::LongArray<true>(env, std::span(values).first(4 + result.values.size()));
-    YSM_RETURN_IF_ERROR(CheckJni(env));
-    return array.release();
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nAllocate(JIJ)Ljava/nio/ByteBuffer;", (handle, count, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
+    YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
+    return Complete(env, *owner.db, [&] { return owner->Allocate(*token, count); });
 }
-
-}  // namespace
 
 YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nOpen(Ljava/lang/String;ZJLjava/util/function/IntConsumer;)J", (root, existing_only, cancelled, schema_committed), jlong{0}) {
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
     YSM_DECLARE_OR_RETURN(path, PathInput(env, root));
-    return Complete(env, [&] { return storage::CacheRemote::Open(path, *token, existing_only, SchemaObserver(env, schema_committed)); });
+    return Open(env, [&] { return storage::CacheRemote::Open(path, *token, existing_only, SchemaObserver(env, schema_committed)); });
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nLookupExact(JILjava/lang/String;J)J", (handle, kind, key, cancelled), jlong{0}) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nLookupExact(JILjava/lang/String;J)Ljava/nio/ByteBuffer;", (handle, kind, key, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
     YSM_DECLARE_OR_RETURN(text, TextInput(env, key));
-    return Complete(env, [&] { return owner->LookupExact(static_cast<storage::ArtifactKind>(kind), text, *token); });
+    return Complete(env, *owner.db, [&] { return owner->LookupExact(static_cast<storage::ArtifactKind>(kind), text, *token); });
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nPublishExact(JILjava/lang/String;JLjava/lang/String;[BJ)[J", (handle, kind, key, id, instance, metadata, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nLookupExactMany(JIIJ)Ljava/nio/ByteBuffer;", (handle, kind, size, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
-    YSM_DECLARE_OR_RETURN(text, TextInput(env, key));
-    YSM_DECLARE_OR_RETURN(token_text, TextInput(env, instance));
-    YSM_DECLARE_OR_RETURN(bytes, BytesInput(env, metadata));
-    return CompleteSimple(env, [&] { return owner->PublishExact(static_cast<storage::ArtifactKind>(kind), text, {{Id(id), token_text}, bytes}, *token); });
+    YSM_DECLARE_OR_RETURN(keys, Decode<proto::storage::StorageKeys>(*owner.db, size));
+    return Complete(env, *owner.db, [&] {
+        return owner->LookupExactMany(static_cast<storage::ArtifactKind>(kind), keys.keys, *token);
+    });
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nReferencesMany(J[Ljava/lang/String;J)[J", (handle, containers, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nPublishExactMany(JIIJ)Ljava/nio/ByteBuffer;", (handle, kind, size, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
-    return CompleteReferences(env, containers, [&](auto& keys) { return owner->ReferencesMany(keys, *token); });
+    return PublishExactMany(env, owner, kind, size, *token);
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nPublishMetadata(JLjava/lang/String;JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;J)[J", (handle, source, id, instance, metadata, model, container, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nReferencesMany(JIJ)Ljava/nio/ByteBuffer;", (handle, size, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
-    YSM_DECLARE_OR_RETURN(source_text, TextInput(env, source));
-    YSM_DECLARE_OR_RETURN(instance_text, TextInput(env, instance));
-    YSM_DECLARE_OR_RETURN(bytes, BytesInput(env, metadata));
-    YSM_DECLARE_OR_RETURN(model_text, TextInput(env, model));
-    YSM_DECLARE_OR_RETURN(container_text, TextInput(env, container));
-    return CompleteSimple(env, [&] { return owner->PublishMetadata(source_text, {{Id(id), instance_text}, bytes}, model_text, container_text, *token); });
+    YSM_DECLARE_OR_RETURN(keys, ReferenceKeys(*owner.db, size));
+    return Complete(env, *owner.db, [&] { return owner->ReferencesMany(keys, *token); });
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nSetReference(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJ)[J", (handle, source, model, container, present, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nPublishMetadata(JIJ)Ljava/nio/ByteBuffer;", (handle, size, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
-    YSM_DECLARE_OR_RETURN(source_text, TextInput(env, source));
-    YSM_DECLARE_OR_RETURN(model_text, TextInput(env, model));
-    YSM_DECLARE_OR_RETURN(container_text, TextInput(env, container));
-    return CompleteSimple(env, [&] { return owner->SetReference(source_text, model_text, container_text, present, *token); });
+    YSM_DECLARE_OR_RETURN(batch, Decode<proto::storage::RemoteMetadataBatch>(*owner.db, size));
+    std::vector<storage::RemoteMetadata> rows;
+    rows.reserve(batch.rows.size());
+    for (auto& row : batch.rows)
+        rows.push_back({{row.source, row.model, row.container}, {row.file.file_id, std::move(row.file.instance)}});
+    return Complete(env, *owner.db, [&] { return owner->PublishMetadataMany(rows, *token); });
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nSetReferencesComplete(JZJ)[J", (handle, complete, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nSetReferences(JIZJ)Ljava/nio/ByteBuffer;", (handle, size, present, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
-    return CompleteSimple(env, [&] { return owner->SetReferencesComplete(complete, *token); });
+    YSM_DECLARE_OR_RETURN(batch, Decode<proto::storage::CatalogSourceReferences>(*owner.db, size));
+    std::vector<storage::SourceReference> rows;
+    rows.reserve(batch.rows.size());
+    for (const auto& row : batch.rows) rows.push_back({row.source, row.model, row.container});
+    return Complete(env, *owner.db, [&] { return owner->SetReferences(rows, present, *token); });
 }
 
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nMaxUsage(JLjava/lang/String;JJ)[J", (handle, container, utc, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nSetReferencesComplete(JZJ)Ljava/nio/ByteBuffer;", (handle, complete, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
+    YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
+    return Complete(env, *owner.db, [&] { return owner->SetReferencesComplete(complete, *token); });
+}
+
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nMaxUsage(JIJ)Ljava/nio/ByteBuffer;", (handle, size, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
+    YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
+    YSM_DECLARE_OR_RETURN(batch, Decode<proto::storage::RemoteUsageBatch>(*owner.db, size));
+    std::vector<storage::RemoteUsage> rows;
+    rows.reserve(batch.rows.size());
+    for (const auto& row : batch.rows) rows.push_back({row.container, row.seconds});
+    return Complete(env, *owner.db, [&] { return owner->MaxUsageMany(rows, *token); });
+}
+
+YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nReadUsage(JLjava/lang/String;J)Ljava/nio/ByteBuffer;", (handle, container, cancelled)) {
+    YSM_DECLARE_OR_RETURN(owner, AcquireDatabase<storage::CacheRemote>(handle));
     YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
     YSM_DECLARE_OR_RETURN(text, TextInput(env, container));
-    return CompleteSimple(env, [&] { return owner->MaxUsage(text, utc, *token); });
-}
-
-YSM_JNI_ENTRY("Lcom/elfmcys/ysm/natives/storage/NativeCacheRemote;nReadUsage(JLjava/lang/String;J)[J", (handle, container, cancelled)) {
-    YSM_DECLARE_OR_RETURN(owner, java::AcquireOpaquePtr<storage::CacheRemote>(handle));
-    YSM_DECLARE_OR_RETURN(token, java::AcquireOpaquePtr<CancellationState>(cancelled));
-    YSM_DECLARE_OR_RETURN(text, TextInput(env, container));
-    return CompleteUsage(env, [&] { return owner->ReadUsage(text, *token); });
+    return Complete(env, *owner.db, [&] { return owner->ReadUsage(text, *token); });
 }
 
 }  // namespace ysm::lib::storage_bridge

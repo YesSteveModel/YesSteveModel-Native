@@ -42,35 +42,23 @@ absl::Status Decompress(BufferViewR input, BufferView output,
 }
 
 YSM_JNI_ENTRY(
-    "Lcom/elfmcys/ysm/natives/Zstd;nZstd(Ljava/lang/Object;J[BIII)Ljava/lang/Object;",
-    (input, input_flags, hash, output_param, out_type_value, op_value)) {
-    YSM_DECLARE_OR_RETURN(out_buf_type,
-                          EnumCast<java::BufferType>(out_type_value));
+    "Lcom/elfmcys/ysm/natives/Zstd;nZstd(Ljava/nio/ByteBuffer;[BII)Ljava/nio/ByteBuffer;",
+    (input, hash, output_param, op_value)) {
     YSM_DECLARE_OR_RETURN(op, EnumCast<CompressOperation>(op_value));
-
-    if (op == CompressOperation::kDecompress) {
-        Hash computed_hash;
-
-        YSM_DECLARE_OR_RETURN(
-            out_buf,
-            java::BufferOutput<>::Create(env, output_param, out_buf_type));
-        {
-            YSM_DECLARE_OR_RETURN(
-                in_buf,
-                java::BufferInput<true>::Get(env, input, input_flags));
-            YSM_RETURN_IF_ERROR(Decompress(
-                in_buf, out_buf, output_param,
-                hash == nullptr ? nullptr : &computed_hash));
-        }
-        YSM_RETURN_IF_ERROR(ValidateHash(env, hash, computed_hash));
-        return out_buf.release();
-    }
-
-    BufferManaged out_buf;
+    YSM_DECLARE_OR_RETURN(in_buf, java::GetDirectBuffer(env, input));
     Hash computed_hash;
-    {
-        YSM_DECLARE_OR_RETURN(
-            in_buf, java::BufferInput<true>::Get(env, input, input_flags));
+    BufferManaged out_buf;
+    if (op == CompressOperation::kDecompress) {
+        YSM_ASSERT(output_param >= 0,
+                   absl::InvalidArgumentError("Invalid decoded size"sv));
+        // Even an empty result needs an owning allocation for Java adoption.
+        out_buf.resize(std::max(output_param, 1));
+        out_buf.resize(output_param);
+        YSM_RETURN_IF_ERROR(Decompress(
+            in_buf, out_buf, output_param,
+            hash == nullptr ? nullptr : &computed_hash));
+        YSM_RETURN_IF_ERROR(ValidateHash(env, hash, computed_hash));
+    } else {
         YSM_DECLARE_OR_RETURN(
             out_bound, ysm::codec::ZstdGetCompressMaxSize(in_buf.size()));
         out_buf.resize(out_bound);
@@ -78,17 +66,14 @@ YSM_JNI_ENTRY(
             compressed,
             ysm::codec::ZstdCompress(in_buf, out_buf, output_param));
         out_buf.resize(compressed);
-
         if (hash != nullptr) {
             ysm::codec::Blake3Hash(in_buf, computed_hash);
+            YSM_RETURN_IF_ERROR(
+                java::WriteByteArray<true>(env, hash, computed_hash));
         }
+        out_buf.shrink_to_fit();
     }
-
-    if (hash != nullptr) {
-        YSM_RETURN_IF_ERROR(
-            java::WriteByteArray<true>(env, hash, computed_hash));
-    }
-    out_buf.shrink_to_fit();
-    return java::TryMoveToOutput(env, std::move(out_buf), out_buf_type);
+    return java::TryMoveToOutput(env, std::move(out_buf),
+                                 java::BufferType::kDirect);
 }
 }  // namespace ysm::lib::algo

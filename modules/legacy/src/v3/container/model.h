@@ -298,7 +298,7 @@ struct ModelProperties {
     std::string preview_animation;
     bool render_layers_first{};
     bool free{};
-    bool all_cutout{};
+    bool force_culling{};
     bool disable_preview_rotation{};
     bool gui_no_lighting{};
     bool merge_multiline_expr{};
